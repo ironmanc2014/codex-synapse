@@ -19,7 +19,7 @@ const layout = readWorkspaceLayout();
 const firstOpen = !layout.welcomeSeen && Object.keys(layout.views).length === 0;
 const {positions, forkPoints, collapsed} = layout;
 const readingChoices = new Map(Object.entries(layout.readingChoices));
-const preferences = initPreferences({layout, save: () => writeWorkspaceLayout(layout), version: '0.8.1'});
+const preferences = initPreferences({layout, save: () => writeWorkspaceLayout(layout), version: '0.8.2'});
 const followUpDialog = createFollowUpDialog({
   preferences,
   openThread: id => openNative(nativeThreadLink(id)),
@@ -57,6 +57,8 @@ const camera = {x: 0, y: 0, scale: 1};
 const WINDOWED_CANVAS_THRESHOLD = 320;
 const nodeElements = new Map();
 const previewScroll = new Map();
+let mapSnapshots = new Map();
+let mapWorkspace;
 let shown = state.graph;
 let shownNodes = new Map();
 let outgoingNodes = new Set();
@@ -168,15 +170,21 @@ async function listPage(cursor) {
   return api('threads' + (params.size ? '?' + params : ''));
 }
 
-async function loadThread(thread, view = 'map') {
+function readThread(id, view, cursor) {
+  if (transport) return transport.readThread(id, view === 'full' ? undefined : {view, cursor});
+  const params = new URLSearchParams();
+  if (view !== 'full') params.set('view', view);
+  if (cursor) params.set('cursor', cursor);
+  return api('threads/' + encodeURIComponent(id) + (params.size ? '?' + params : ''));
+}
+
+async function loadThread(thread, view) {
   if (state.demo) return thread;
   const key = view + ':' + thread.id;
   const cached = state.cache.get(key) ?? (view === 'search' ? state.cache.get('full:' + thread.id) : undefined);
   if (cached) return cached;
   const cache = state.cache;
-  const reading = transport ? transport.readThread(thread.id, view === 'full' ? undefined : {view})
-    : api('threads/' + encodeURIComponent(thread.id) + (view === 'full' ? '' : '?view=' + view));
-  const pending = reading.then(result => result.thread);
+  const pending = readThread(thread.id, view).then(result => result.thread);
   if (view === 'search') return pending;
   cache.set(key, pending);
   if (view === 'full') {
@@ -189,6 +197,56 @@ async function loadThread(thread, view = 'map') {
     if (cache.get(key) === pending) cache.delete(key);
     throw error;
   }
+}
+
+function canReuseMap(summary, previous) {
+  const updated = summary.updatedAt * 1000;
+  const tail = previous?.thread.turns.at(-1);
+  // A second edit can share the timestamp of a recently read catalog entry.
+  return tail && ['completed', 'failed', 'interrupted'].includes(tail.status)
+    && summary.status?.type !== 'active' && Number.isFinite(updated) && updated > 0
+    && updated + 1000 <= previous.checkedAt
+    && JSON.stringify(summary) === JSON.stringify(previous.summary);
+}
+
+function appendMapTurns(previous, replay) {
+  if (!previous?.length || !Array.isArray(replay) || replay[0]?.id !== previous.at(-1).id) return null;
+  const known = new Set(previous.map(turn => turn.id));
+  for (const {id} of replay.slice(1)) {
+    if (!id || known.has(id)) return null;
+    known.add(id);
+  }
+  const oldTail = previous.at(-1);
+  const tail = JSON.stringify(oldTail) === JSON.stringify(replay[0]) ? oldTail : replay[0];
+  return replay.length === 1 && tail === oldTail ? previous : [...previous.slice(0, -1), tail, ...replay.slice(1)];
+}
+
+async function loadMapSnapshot(summary, previous, quiet) {
+  const checkedAt = Date.now();
+  if (state.demo) return {thread: summary, summary, checkedAt};
+  if (quiet && canReuseMap(summary, previous)) return previous;
+
+  const cursor = quiet ? previous?.cursor : undefined;
+  let result = await readThread(summary.id, 'map', cursor);
+  let turns = result.mode === 'append' ? cursor && appendMapTurns(previous.thread.turns, result.thread.turns) : result.thread.turns;
+  if (!turns && cursor) {
+    result = await readThread(summary.id, 'map');
+    if (result.mode === 'append') throw new Error('会话地图需要完整历史才能恢复。');
+    turns = result.thread.turns;
+  }
+  if (result.thread.id !== summary.id || !Array.isArray(turns)) throw new Error('会话地图返回了无效轮次。');
+
+  const next = {...result.thread, turns};
+  const old = previous?.thread;
+  let thread = next;
+  if (old && (old.turns === turns || result.mode !== 'append')) {
+    const {turns: oldTurns, ...oldMetadata} = old;
+    const {turns: newTurns, ...newMetadata} = next;
+    if (oldTurns === newTurns || JSON.stringify(oldTurns) === JSON.stringify(newTurns)) {
+      thread = JSON.stringify(oldMetadata) === JSON.stringify(newMetadata) ? old : {...newMetadata, turns: oldTurns};
+    }
+  }
+  return {thread, summary, checkedAt, cursor: result.cursor};
 }
 
 async function loadFullTurn(node) {
@@ -285,7 +343,7 @@ async function loadCatalog({threadId, turnId, restore = false, quiet = false} = 
       } while (cursor);
     }
     state.threads = [...nextThreads.values()];
-    state.cache = new Map();
+    if (!quiet) state.cache = new Map();
     const preferred = threadById(threadId);
     const requestedWorkspace = preferred ? workspaceKey(preferred.cwd)
       : restore ? layout.workspaces[namespace()] : state.workspace;
@@ -315,6 +373,8 @@ async function loadWorkspace({savedCamera = null, defaultCamera = false, threadI
   const generation = ++state.generation;
   const summaries = matchingThreads();
   const previousKey = state.nodeKey;
+  const workspace = viewKey();
+  const previousSnapshots = mapWorkspace === workspace ? mapSnapshots : new Map();
   state.loading = true;
   if (searchOrigin?.workspace !== viewKey()) {
     searchOrigin = null;
@@ -334,25 +394,31 @@ async function loadWorkspace({savedCamera = null, defaultCamera = false, threadI
   }
   let errors = 0;
   const hydrated = [];
+  const snapshots = new Map();
   try {
     for (let index = 0; index < summaries.length; index += 5) {
       const batch = summaries.slice(index, index + 5);
-      const page = await Promise.allSettled(batch.map(thread => loadThread(thread)));
+      const page = await Promise.allSettled(batch.map(thread => loadMapSnapshot(thread, previousSnapshots.get(thread.id), quiet)));
       if (generation !== state.generation) return;
       for (const [offset, result] of page.entries()) {
-        if (result.status === 'fulfilled' && result.value) hydrated.push(result.value);
-        else {
-          errors += 1;
-          const previous = quiet && state.hydrated.find(thread => thread.id === batch[offset].id);
-          if (previous) hydrated.push(previous);
-        }
+        const id = batch[offset].id;
+        const previous = previousSnapshots.get(id);
+        const snapshot = result.status === 'fulfilled' ? result.value : quiet && previous;
+        if (result.status === 'rejected') errors += 1;
+        if (!snapshot) continue;
+        if (snapshot !== previous) state.cache.delete('full:' + id);
+        snapshots.set(id, snapshot);
+        hydrated.push(snapshot.thread);
       }
     }
-    if (quiet && JSON.stringify(hydrated) === JSON.stringify(state.hydrated)) {
+    mapWorkspace = workspace;
+    mapSnapshots = snapshots;
+    if (quiet && hydrated.length === state.hydrated.length
+        && hydrated.every(thread => previousSnapshots.get(thread.id)?.thread === thread)) {
       renderThreads();
       return;
     }
-    selectedDetailKey = null;
+    const previousSelection = quiet ? selectedNode() : null;
     state.hydrated = hydrated;
     // Keep automatic rows stable when refreshing the catalogue or changing its order.
     const ordered = hydrated.slice().sort((left, right) => left.id.localeCompare(right.id));
@@ -366,8 +432,10 @@ async function loadWorkspace({savedCamera = null, defaultCamera = false, threadI
     } else {
       state.nodeKey = state.graph.nodes.some(node => node.key === previousKey) ? previousKey : pickNode(state.threadId)?.key ?? null;
     }
+    const selection = selectedNode();
+    if (previousSelection?.key !== selection?.key || previousSelection?.turn !== selection?.turn) selectedDetailKey = null;
     setEmpty(hydrated.length ? '' : errors ? '暂时无法读取这个工作区的会话。' : state.archived ? '暂无已归档会话' : '暂无会话可显示');
-    renderGraph();
+    renderGraph({preserveCards: quiet});
     if (savedCamera && (!threadId || state.nodeKey === previousKey)) Object.assign(camera, savedCamera);
     else if (defaultCamera || threadId) locateSelection(defaultCamera);
     updateCamera();
@@ -565,6 +633,7 @@ function followUpAction(thread, turn, source, {className = '', label = '引用�
 
 function makeCard(node, outgoing) {
   const {key, turn, thread} = node;
+  const current = () => shownNodes.get(key) ?? node;
   const card = element('article', 'turn-card' + (node.branch ? ' is-branch' : ''));
   card.dataset.node = key;
   card.setAttribute('aria-label', nodeTitle(node));
@@ -573,7 +642,7 @@ function makeCard(node, outgoing) {
   grip.title = '拖动卡片';
   const head = element('div', 'turn-card__head');
   const title = action(preview(nodeTitle(node), 96), 'turn-card__title', () => {
-    if (!suppressClick) chooseCard(node);
+    if (!suppressClick) chooseCard(current());
   }, nodeTitle(node));
   const metadata = element('div', 'turn-card__meta');
   const label = [node.branch ? '分支' : '对话', turn ? '第 ' + node.ordinal + ' 轮' : '等待追问'];
@@ -581,7 +650,7 @@ function makeCard(node, outgoing) {
   metadata.append(element('span', '', label.join(' · ')));
   const count = toolItems(turn).length;
   if (count) metadata.append(action('工具 ' + count, 'turn-card__tools', async () => {
-    await chooseCard(node);
+    await chooseCard(current());
     if (state.nodeKey !== node.key) return;
     const details = get('detail-body').querySelector('details');
     if (details) {
@@ -622,15 +691,15 @@ function makeCard(node, outgoing) {
   } else renderPreview();
 
   const footer = element('footer', 'turn-card__foot');
-  footer.append(withIcon(action('详情', '', () => showConversation(node)), 'details'));
+  footer.append(withIcon(action('详情', '', () => showConversation(current())), 'details'));
   if (turn && !state.archived && !node.canContinue) footer.append(followUpAction(thread, turn, body));
   const native = action('Codex', '', () => {
-    chooseCard(node, false);
+    chooseCard(current(), false);
     openNative(nativeThreadLink(thread.id));
   }, '在 Codex 中打开会话');
   native.disabled = state.demo;
   footer.append(withIcon(native, 'external'));
-  const archive = action(state.archived ? '恢复' : '归档', '', () => confirmArchive(thread));
+  const archive = action(state.archived ? '恢复' : '归档', '', () => confirmArchive(current().thread));
   archive.dataset.mutation = 'archive';
   footer.append(withIcon(archive, 'archive'));
 
@@ -646,7 +715,7 @@ function makeCard(node, outgoing) {
     edges.append(fold);
   }
   if (turn && !state.archived && !canContinue && outgoing) {
-    const fork = withIcon(action('', '', () => forkAt(node), '在新对话中分支'), 'branch');
+    const fork = withIcon(action('', '', () => forkAt(current()), '在新对话中分支'), 'branch');
     fork.dataset.mutation = 'fork';
     fork.dataset.unavailable = String(turn.status === 'inProgress');
     edges.append(fork);
@@ -655,7 +724,7 @@ function makeCard(node, outgoing) {
   card.addEventListener('click', event => {
     if (suppressClick || state.panMode || event.target.closest('button, a, .turn-card__grip')) return;
     if (window.getSelection()?.toString()) return;
-    chooseCard(node);
+    chooseCard(current());
   });
   nodeElements.set(key, card);
   placeCard(node, card);
@@ -681,6 +750,12 @@ function updateCardSelection(key, card) {
   card.querySelector('.turn-card__title').setAttribute('aria-pressed', String(key === state.nodeKey));
 }
 
+function removeCanvasCard(key, card) {
+  observer?.unobserve(card.querySelector('.turn-card__preview'));
+  card.remove();
+  nodeElements.delete(key);
+}
+
 function paintCanvas() {
   cancelAnimationFrame(canvasFrame);
   canvasFrame = 0;
@@ -696,9 +771,7 @@ function paintCanvas() {
   const keys = new Set(live.map(node => node.key));
   for (const [key, card] of nodeElements) {
     if (keys.has(key)) continue;
-    observer?.unobserve(card.querySelector('.turn-card__preview'));
-    card.remove();
-    nodeElements.delete(key);
+    removeCanvasCard(key, card);
   }
   const added = document.createDocumentFragment();
   for (const node of live) {
@@ -718,7 +791,15 @@ function scheduleCanvasWindow() {
   if (shown.nodes.length > WINDOWED_CANVAS_THRESHOLD && !canvasFrame && state.tab === 'map') canvasFrame = requestAnimationFrame(paintCanvas);
 }
 
-function renderGraph() {
+function sameCanvasCard(before, after) {
+  return before && after && before.key === after.key && before.turn === after.turn
+    && before.canContinue === after.canContinue && before.ordinal === after.ordinal
+    && before.branch === after.branch && threadTitle(before.thread) === threadTitle(after.thread);
+}
+
+function renderGraph({preserveCards = false} = {}) {
+  const oldNodes = shownNodes;
+  const oldOutgoing = outgoingNodes;
   const graph = state.scope === 'focus' ? focusGraph(state.graph, state.focusId, state.hydrated) : state.graph;
   shown = visibleGraph(graph, collapsed);
   shownNodes = new Map(shown.nodes.map(node => [node.key, node]));
@@ -729,9 +810,18 @@ function renderGraph() {
     state.detailOpen = false;
   }
   outgoingNodes = new Set(graph.edges.map(edge => edge.source));
-  observer?.disconnect();
-  nodeElements.clear();
-  nodeLayer.replaceChildren();
+  if (preserveCards) {
+    for (const [key, card] of nodeElements) {
+      const before = oldNodes.get(key);
+      const after = shownNodes.get(key);
+      if (!sameCanvasCard(before, after) || oldOutgoing.has(key) !== outgoingNodes.has(key)) removeCanvasCard(key, card);
+      else if (before.x !== after.x || before.y !== after.y) placeCard(after, card);
+    }
+  } else {
+    observer?.disconnect();
+    nodeElements.clear();
+    nodeLayer.replaceChildren();
+  }
   paintCanvas();
   get('canvas-title').textContent = state.scope === 'focus' && state.focusId ? threadTitle(threadById(state.focusId) ?? {}) : '会话地图';
   get('canvas-meta').textContent = shown.nodes.length
@@ -1015,14 +1105,10 @@ async function updateSelection() {
   get('details-tab').disabled = !currentThread();
   get('compare-branches').hidden = panel.hidden || !branchComparison(state.graph, node.key);
   updateMapActions(node);
-  if (panel.hidden || selectedDetailKey === node.key) return;
-  selectedDetailKey = node.key;
-  const request = ++detailRequest;
+  if (panel.hidden) return;
   get('detail-title').textContent = nodeTitle(node);
   get('detail-meta').textContent = node.turn ? '第 ' + node.ordinal + ' 轮' : '等待追问';
   const body = get('detail-body');
-  body.replaceChildren(element('p', 'detail-empty', node.turn ? '正在读取完整回合…' : '此会话还没有独立回合。'));
-  body.scrollTop = 0;
   const open = get('open-button');
   open.hidden = state.demo;
   open.href = nativeThreadLink(node.thread.id);
@@ -1032,12 +1118,19 @@ async function updateSelection() {
   const collapse = get('collapse-button');
   collapse.hidden = !state.graph.edges.some(edge => edge.source === node.key);
   collapse.querySelector('span').textContent = collapsed.has(node.key) ? '展开后续' : '折叠后续';
-  panel.querySelector('[data-detail-follow-up]')?.remove();
-  if (node.canContinue && !state.archived) {
-    const follow = followUpAction(node.thread, node.turn, body, {className: 'button button--outline', label: '继续追问', inline: true});
-    follow.dataset.detailFollowUp = '';
-    panel.querySelector('.detail-panel__actions').prepend(follow);
+  const follow = panel.querySelector('[data-detail-follow-up]');
+  if (!node.canContinue || state.archived) follow?.remove();
+  else if (follow?.dataset.detailFollowUp !== node.key) {
+    follow?.remove();
+    const action = followUpAction(node.thread, node.turn, body, {className: 'button button--outline', label: '继续追问', inline: true});
+    action.dataset.detailFollowUp = node.key;
+    panel.querySelector('.detail-panel__actions').prepend(action);
   }
+  if (selectedDetailKey === node.key) return;
+  selectedDetailKey = node.key;
+  const request = ++detailRequest;
+  body.replaceChildren(element('p', 'detail-empty', node.turn ? '正在读取完整回合…' : '此会话还没有独立回合。'));
+  body.scrollTop = 0;
   if (!node.turn) return;
   try {
     const turn = await loadFullTurn(node);

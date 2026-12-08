@@ -8,6 +8,7 @@ import { projectThreadForMap, projectThreadForSearch } from './thread-preview.mj
 const LOOPBACK = '127.0.0.1';
 const DEFAULT_PORT = 4317;
 const MAX_BODY_BYTES = 128 * 1024;
+const MAP_CURSOR_PATTERN = /^[A-Za-z0-9_-]{1,4096}$/;
 const HTML = 'text/html; charset=utf-8';
 const JAVASCRIPT = 'text/javascript; charset=utf-8';
 const ASSETS = new Map([
@@ -184,8 +185,16 @@ export function createSynapseServer({ mode, adapter, basePath = '/' }) {
         requireMethod(request, response, ['GET']);
         const view = url.searchParams.get('view');
         if (view !== null && view !== 'map' && view !== 'search') throw httpError(400, '会话视图参数无效。');
+        const cursor = url.searchParams.get('cursor');
+        if (cursor !== null && (view !== 'map' || !MAP_CURSOR_PATTERN.test(cursor) || url.searchParams.getAll('cursor').length !== 1)) {
+          throw httpError(400, '地图游标无效。');
+        }
+        if (view === 'map' && typeof adapter.readThreadMap === 'function') {
+          json(response, 200, await adapter.readThreadMap(id, {cursor: cursor ?? undefined}));
+          return;
+        }
         const result = await adapter.readThread(id);
-        if (view === 'map') json(response, 200, projectThreadForMap(result));
+        if (view === 'map') json(response, 200, { ...projectThreadForMap(result), cursor: null, mode: 'replace' });
         else if (view === 'search') json(response, 200, projectThreadForSearch(result));
         else json(response, 200, result);
         return;

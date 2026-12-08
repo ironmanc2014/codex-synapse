@@ -53,7 +53,7 @@ function projectTurn(turn) {
 
 export function projectThreadForMap(result) {
   const { thread } = result;
-  return { thread: { ...thread, turns: (thread.turns ?? []).map(projectTurn) } };
+  return { ...result, thread: { ...thread, turns: (thread.turns ?? []).map(projectTurn) } };
 }
 
 function projectSearchTurn({ id, items }) {

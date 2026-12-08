@@ -1,19 +1,20 @@
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { createCodexAdapter } from './codex.mjs';
-import { projectThreadForMap, projectThreadForSearch } from './thread-preview.mjs';
+import { projectThreadForSearch } from './thread-preview.mjs';
 
 const resourceUri = 'ui://codex-synapse/map';
 const threadResourceUri = 'ui://codex-synapse/thread-map';
 const mimeType = 'text/html;profile=mcp-app';
 const resources = [resourceUri, threadResourceUri].map(uri => ({ uri, name: '会话地图', mimeType }));
-const serverInfo = { name: 'codex-synapse', title: '会话地图', version: '0.8.1' };
+const serverInfo = { name: 'codex-synapse', title: '会话地图', version: '0.8.2' };
 const extension = 'io.modelcontextprotocol/ui';
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const capabilities = { tools: {}, resources: {}, extensions: { [extension]: {} } };
 const adapter = createCodexAdapter();
 const objectSchema = { type: 'object', properties: {}, additionalProperties: false };
 const identifierSchema = { type: 'string', pattern: '^[A-Za-z0-9_-]{1,128}$' };
+const mapCursorPattern = /^[A-Za-z0-9_-]{1,4096}$/;
 const threadSchema = {
   ...objectSchema, properties: { threadId: identifierSchema }, required: ['threadId'],
 };
@@ -47,7 +48,15 @@ const tools = [
   {
     name: 'synapse_read_thread', title: '读取回合', description: '按 ID 获取本机会话的历史回合。',
     inputSchema: {
-      ...threadSchema, properties: { ...threadSchema.properties, view: { type: 'string', enum: ['map', 'search'] } },
+      ...threadSchema,
+      properties: {
+        ...threadSchema.properties,
+        view: { type: 'string', enum: ['map', 'search'] },
+        cursor: { type: 'string', pattern: mapCursorPattern.source },
+      },
+      dependentSchemas: {
+        cursor: { properties: { view: { const: 'map' } }, required: ['view'] },
+      },
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
     _meta: { ui: { visibility: ['app'] } },
@@ -120,10 +129,15 @@ async function callTool({ name, arguments: args = {} }) {
         return privateResult({ threads, nextCursor: nextCursor ?? null });
       }
       case 'synapse_read_thread': {
-        if (args.view !== undefined && args.view !== 'map' && args.view !== 'search') throw new Error('会话视图参数无效。');
-        const result = await adapter.readThread(identifier(args.threadId, '会话 ID'));
-        if (args.view === 'map') return privateResult(projectThreadForMap(result));
-        if (args.view === 'search') return privateResult(projectThreadForSearch(result));
+        const {view, cursor} = args;
+        if (view !== undefined && view !== 'map' && view !== 'search') throw new Error('会话视图参数无效。');
+        if (cursor !== undefined && (view !== 'map' || typeof cursor !== 'string' || !mapCursorPattern.test(cursor))) {
+          throw new Error('地图游标无效。');
+        }
+        const threadId = identifier(args.threadId, '会话 ID');
+        if (view === 'map') return privateResult(await adapter.readThreadMap(threadId, {cursor}));
+        const result = await adapter.readThread(threadId);
+        if (view === 'search') return privateResult(projectThreadForSearch(result));
         return privateResult(result);
       }
       case 'synapse_fork_thread':

@@ -1,12 +1,18 @@
 import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
+import { projectThreadForMap } from './thread-preview.mjs';
 
 const runFile = promisify(execFile);
 const rpcTimeoutMs = 60_000;
+const historyPageSize = 100;
+const updatePageSize = 64;
+const mapCursorLimit = 1_024;
+const mapSnapshotMaxAgeMs = 5 * 60_000;
 
 function adapterError(message, statusCode, cause) {
   return Object.assign(new Error(message, { cause }), { statusCode });
@@ -17,6 +23,27 @@ function rpcError({ message = 'Codex rejected the request', code }) {
   const error = adapterError(message, notFound ? 404 : code === -32600 || code === -32602 ? 400 : 502);
   error.rpcCode = code;
   return error;
+}
+
+function historyIdentity(thread) {
+  return JSON.stringify([
+    thread.historyMode, thread.sessionId, thread.forkedFromId,
+    thread.parentThreadId, thread.createdAt, thread.path,
+  ]);
+}
+
+function isNativeCursor(value) {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function hasReliableTurnIds(turns) {
+  const ids = turns.map(turn => turn?.id);
+  return ids.every(isNativeCursor) && new Set(ids).size === ids.length;
+}
+
+function missingTurnList(error) {
+  return error.rpcCode === -32601 ||
+    (error.rpcCode === -32600 && /unknown (?:method|variant).*thread\/turns\/list/i.test(error.message));
 }
 
 function openConnection(executable, env, onClose) {
@@ -133,6 +160,7 @@ export function createCodexAdapter({
 } = {}) {
   let connection;
   let historicalForkSupport;
+  const mapCursors = new Map();
 
   async function request(method, params) {
     if (!connection) {
@@ -150,26 +178,113 @@ export function createCodexAdapter({
     return active.request(method, params);
   }
 
+  async function readTurnPages(threadId, sortDirection) {
+    const turns = [];
+    const seen = new Set();
+    let cursor;
+    let backwardsCursor;
+    do {
+      const page = await request('thread/turns/list', {
+        threadId,
+        cursor,
+        limit: historyPageSize,
+        sortDirection,
+        itemsView: 'full'
+      });
+      if (!Array.isArray(page?.data) || (page.nextCursor != null && !isNativeCursor(page.nextCursor))) {
+        throw adapterError('Codex returned an invalid history page', 502);
+      }
+      if (cursor === undefined) backwardsCursor = page.backwardsCursor;
+      turns.push(...page.data);
+      cursor = page.nextCursor;
+      if (cursor) {
+        if (seen.has(cursor)) throw adapterError('Codex returned a repeated history cursor', 502);
+        seen.add(cursor);
+      }
+    } while (cursor);
+    return { turns, backwardsCursor };
+  }
+
   async function readThread(id) {
     const { thread } = await request('thread/read', { threadId: id });
     if (thread.historyMode !== 'paginated') {
       return request('thread/read', { threadId: id, includeTurns: true });
     }
-
-    const turns = [];
-    let cursor;
-    do {
-      const page = await request('thread/turns/list', {
-        threadId: id,
-        cursor,
-        limit: 100,
-        sortDirection: 'asc',
-        itemsView: 'full'
-      });
-      turns.push(...page.data);
-      cursor = page.nextCursor;
-    } while (cursor);
+    const { turns } = await readTurnPages(id, 'asc');
     return { thread: { ...thread, turns } };
+  }
+
+  function rememberMapCursor(thread, nativeCursor, anchorId, verifiedAt) {
+    if (!isNativeCursor(nativeCursor) || !anchorId) return null;
+    const token = randomUUID();
+    mapCursors.set(token, {
+      threadId: thread.id, identity: historyIdentity(thread), nativeCursor, anchorId, verifiedAt,
+    });
+    if (mapCursors.size > mapCursorLimit) mapCursors.delete(mapCursors.keys().next().value);
+    return token;
+  }
+
+  async function readMapUpdate(thread, token, checkpoint) {
+    let page;
+    try {
+      page = await request('thread/turns/list', {
+        threadId: thread.id, cursor: checkpoint.nativeCursor,
+        limit: updatePageSize, sortDirection: 'asc', itemsView: 'full',
+      });
+    } catch (error) {
+      if (error.rpcCode === -32600 || error.rpcCode === -32601 || error.rpcCode === -32602) return null;
+      throw error;
+    }
+    const turns = page?.data;
+    // A history revert drops the previous tail. A valid backwards cursor replays that tail.
+    if (
+      page?.nextCursor !== null || !Array.isArray(turns) || turns.length > updatePageSize ||
+      turns[0]?.id !== checkpoint.anchorId || !hasReliableTurnIds(turns)
+    ) return null;
+
+    let cursor = token;
+    if (turns.length > 1) {
+      const newest = await request('thread/turns/list', {
+        threadId: thread.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
+      });
+      const anchorId = turns.at(-1).id;
+      if (newest?.data?.length !== 1 || newest.data[0]?.id !== anchorId || !isNativeCursor(newest.backwardsCursor)) {
+        return null;
+      }
+      cursor = rememberMapCursor(thread, newest.backwardsCursor, anchorId, checkpoint.verifiedAt);
+    }
+    return projectThreadForMap({ thread: { ...thread, turns }, cursor, mode: 'append' });
+  }
+
+  async function readThreadMap(id, { cursor } = {}) {
+    const { thread } = await request('thread/read', { threadId: id });
+    if (thread.historyMode !== 'paginated') {
+      const stored = await request('thread/read', { threadId: id, includeTurns: true });
+      return projectThreadForMap({ ...stored, cursor: null, mode: 'replace' });
+    }
+
+    const checkpoint = mapCursors.get(cursor);
+    if (
+      checkpoint?.threadId === id && checkpoint.identity === historyIdentity(thread) &&
+      Date.now() - checkpoint.verifiedAt < mapSnapshotMaxAgeMs
+    ) {
+      const update = await readMapUpdate(thread, cursor, checkpoint);
+      if (update) return update;
+    }
+
+    let snapshot;
+    try {
+      snapshot = await readTurnPages(id, 'desc');
+    } catch (error) {
+      if (!missingTurnList(error)) throw error;
+      const stored = await request('thread/read', { threadId: id, includeTurns: true });
+      return projectThreadForMap({ ...stored, cursor: null, mode: 'replace' });
+    }
+    const { turns, backwardsCursor } = snapshot;
+    const nextCursor = hasReliableTurnIds(turns)
+      ? rememberMapCursor(thread, backwardsCursor, turns[0]?.id, Date.now())
+      : null;
+    return projectThreadForMap({ thread: { ...thread, turns: turns.reverse() }, cursor: nextCursor, mode: 'replace' });
   }
 
   return {
@@ -177,6 +292,7 @@ export function createCodexAdapter({
       return request('thread/list', { cursor, cwd, searchTerm, archived, limit, sortKey: 'updated_at' });
     },
     readThread,
+    readThreadMap,
     archiveThread(id) {
       return request('thread/archive', { threadId: id });
     },
@@ -200,6 +316,7 @@ export function createCodexAdapter({
     },
     close() {
       connection?.close();
+      mapCursors.clear();
     }
   };
 }
