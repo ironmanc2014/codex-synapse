@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "synapse": {
+      "command": "node",
+      "cwd": ".",
+      "args": ["mcp.mjs"],
+      "env_vars": ["CODEX_HOME", "CODEX_BIN", "CODEX_CLI_PATH"]
+    }
+  }
+}

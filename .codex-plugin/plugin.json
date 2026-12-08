@@ -1,0 +1,13 @@
+{
+  "name": "codex-synapse",
+  "version": "0.2.0",
+  "description": "Browse local Codex chats and their branches on a conversation map.",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Codex Synapse",
+    "shortDescription": "会话地图",
+    "longDescription": "在 Codex 中浏览本机会话、查看历史轮次，并从选中的轮次创建分支。",
+    "category": "Productivity",
+    "defaultPrompt": ["打开 Codex Synapse 会话地图"]
+  }
+}
