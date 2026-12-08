@@ -19,7 +19,7 @@ const layout = readWorkspaceLayout();
 const firstOpen = !layout.welcomeSeen && Object.keys(layout.views).length === 0;
 const {positions, forkPoints, collapsed} = layout;
 const readingChoices = new Map(Object.entries(layout.readingChoices));
-const preferences = initPreferences({layout, save: () => writeWorkspaceLayout(layout), version: '0.8.0'});
+const preferences = initPreferences({layout, save: () => writeWorkspaceLayout(layout), version: '0.8.1'});
 const followUpDialog = createFollowUpDialog({
   preferences,
   openThread: id => openNative(nativeThreadLink(id)),
@@ -51,6 +51,7 @@ const state = {
   threads: [], cache: new Map(), hydrated: [], graph: {nodes: [], edges: []},
   threadId: null, focusId: null, nodeKey: null, generation: 0, loading: false, catalogLoading: false,
   mutation: null, detailOpen: false, tab: 'map', panMode: false, retryCatalog: false, historyStart: 0,
+  threadFollowUp: false,
 };
 const camera = {x: 0, y: 0, scale: 1};
 const WINDOWED_CANVAS_THRESHOLD = 320;
@@ -199,6 +200,7 @@ async function loadFullTurn(node) {
 
 function updateControls() {
   const blocked = state.catalogLoading || Boolean(state.mutation);
+  get('thread-follow-up').hidden = !state.threadFollowUp || state.demo || state.archived;
   const demo = get('demo-button');
   demo.textContent = state.demo ? '查看本机会话' : '体验示例';
   demo.hidden = state.mode !== 'live';
@@ -529,6 +531,26 @@ function openFollowUp(thread, turn, quote, inline) {
     camera.y = Math.max(margin - y, Math.min(camera.y, height - margin - y - cardHeight * camera.scale));
   }
   updateCamera();
+}
+
+function openThreadFollowUp() {
+  if (!state.threadFollowUp || state.demo || state.archived || followUpDialog.isOpen()) return;
+  followUpDialog.open({
+    title: '发送到此地图标签所在的 Codex 会话',
+    async send(text) {
+      await transport.sendFollowUp(text);
+      notify('追问已提交给此会话');
+      const workspace = state.workspace;
+      for (const delay of [700, 5000]) {
+        setTimeout(() => {
+          if (state.workspace === workspace && !state.demo && !state.archived && !document.hidden
+              && state.tab === 'map' && !state.loading && !document.querySelector('dialog[open]')) {
+            loadCatalog({quiet: true});
+          }
+        }, delay);
+      }
+    },
+  });
 }
 
 function followUpAction(thread, turn, source, {className = '', label = '引用追问', title = label, inline = false} = {}) {
@@ -1648,6 +1670,7 @@ get('workspace-select').addEventListener('change', async event => {
 });
 get('search-input').addEventListener('input', renderThreads);
 get('refresh-button').addEventListener('click', () => loadCatalog());
+get('thread-follow-up').addEventListener('click', openThreadFollowUp);
 get('load-more').addEventListener('click', () => loadCatalog());
 get('demo-button').addEventListener('click', () => {
   if (state.catalogLoading || state.mutation) return;
@@ -1886,6 +1909,7 @@ try {
   const status = transport ? {mode: 'live'} : await api('status');
   state.mode = status.mode;
   const context = transport ? await transport.getHostContext() : null;
+  state.threadFollowUp = Boolean(await transport?.canSendFollowUp());
   applyHostAppearance(context);
   const entry = readEntryParams(context);
   state.demo = entry.demo || status.mode === 'demo';

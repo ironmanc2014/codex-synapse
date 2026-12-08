@@ -94,7 +94,8 @@ export function createFollowUpDialog({preferences, openThread, onLayoutChange}) 
   }
 
   function close(restoreFocus = true) {
-    if (!context) return;
+    if (context?.send && context.copying) return false;
+    if (!context) return true;
     remember();
     const {opener, mount} = context;
     context = undefined;
@@ -106,6 +107,7 @@ export function createFollowUpDialog({preferences, openThread, onLayoutChange}) 
     }
     onLayoutChange?.(false);
     if (restoreFocus && opener?.isConnected) opener.focus({preventScroll: true});
+    return true;
   }
 
   function refreshQuickPrompts() {
@@ -137,6 +139,28 @@ export function createFollowUpDialog({preferences, openThread, onLayoutChange}) 
     target.copying = true;
     continueButton.disabled = true;
     try {
+      if (target.send) {
+        note.textContent = '正在发送追问…';
+        input.readOnly = true;
+        try {
+          await target.send(text);
+          if (context === target) {
+            target.copying = false;
+            input.value = '';
+            close();
+          }
+        } catch (error) {
+          if (context === target) {
+            note.textContent = error.deliveryUnknown
+              ? '暂未确认发送结果。草稿已保留，请先查看此标签所在的会话。'
+              : '发送失败。草稿已保留。' + error.message;
+            input.focus();
+          }
+        } finally {
+          input.readOnly = false;
+        }
+        return;
+      }
       const copied = await copyFollowUpDraft(text, dialog, () => context === target && dialog.open);
       if (context !== target || !dialog.open) return;
       if (!copied) {
@@ -194,14 +218,14 @@ export function createFollowUpDialog({preferences, openThread, onLayoutChange}) 
     close,
     open(target, mount) {
       const excerpt = (target.quote ?? '').trim().slice(0, 8000);
-      const draftKey = JSON.stringify([target.threadId, target.turnId, excerpt]);
+      const draftKey = target.send ? 'active-thread' : JSON.stringify([target.threadId, target.turnId, excerpt]);
       if (dialog.open && context?.draftKey === draftKey && context.mount === mount) {
         input.focus({preventScroll: Boolean(mount)});
         return;
       }
-      close(false);
-      context = {threadId: target.threadId, demo: target.demo, draftKey, mount, opener: document.activeElement};
-      heading.textContent = mount ? '继续追问' : '追问';
+      if (!close(false)) return;
+      context = {threadId: target.threadId, demo: target.demo, send: target.send, draftKey, mount, opener: document.activeElement};
+      heading.textContent = target.send ? '新的追问' : mount ? '继续追问' : '追问';
       title.textContent = target.title;
       title.title = target.title;
       quote.textContent = excerpt;
@@ -210,7 +234,8 @@ export function createFollowUpDialog({preferences, openThread, onLayoutChange}) 
       copyBox.hidden = true;
       manualOpen.hidden = true;
       continueButton.disabled = false;
-      note.textContent = target.demo ? '示例模式' : '草稿复制后，在对应 Codex 对话中粘贴并发送。';
+      continueButton.textContent = target.send ? '发送追问' : '复制并打开原对话';
+      note.textContent = target.send ? '' : target.demo ? '示例模式' : '草稿复制后，在对应 Codex 对话中粘贴并发送。';
       refreshQuickPrompts();
       if (mount) {
         dialog.classList.add('is-inline');

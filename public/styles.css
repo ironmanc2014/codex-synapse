@@ -254,6 +254,7 @@ h1, h2, h3, p { margin: 0; }
 .button--outline { background: var(--panel); border-color: var(--strong-line); }
 .button--outline:hover { color: var(--accent-strong); background: var(--accent-soft); border-color: var(--accent-border); }
 .button .icon { width: 16px; height: 16px; }
+.thread-follow-up { flex: none; gap: 5px; padding-inline: 8px; font-size: 12px; }
 
 .workspace {
   display: grid;
@@ -917,6 +918,17 @@ dialog input { color: var(--ink); background: var(--surface-muted); border: 1px 
   .detail-panel { right: 0; width: min(340px, 92vw); }
   .sidebar.is-open { display: flex; }
   .detail-panel.is-open { display: grid; }
+}
+
+@media (max-width: 700px) {
+  .thread-follow-up { width: 34px; padding-inline: 0; }
+  .thread-follow-up span { display: none; }
+  .workspace-header__actions:has(.thread-follow-up:not([hidden])) { gap: 4px; }
+  .thread-follow-up:not([hidden]) + .source-status { min-height: 20px; gap: 0; padding: 2px 5px; font-size: 0; }
+}
+
+@media (max-width: 510px) {
+  .workspace-header:has(.thread-follow-up:not([hidden])) .brand { display: none; }
 }
 
 @media (max-width: 480px) {

@@ -1,13 +1,22 @@
 const PROTOCOL_VERSION = '2026-01-26';
+const MESSAGE_EXTENSION = 'openai/message';
+
+function pendingRequestError(method, message) {
+  const error = new Error(message);
+  if (method === 'ui/message') error.deliveryUnknown = true;
+  return error;
+}
 
 export function createMcpTransport(frame = window) {
   const parent = frame.parent;
+  const threadEntrypoint = frame.document?.documentElement?.dataset?.synapseEntrypoint === 'thread';
   const pending = new Map();
   const contextListeners = new Set();
   let nextId = 0;
   let connection;
   let hostOrigin;
   let hostContext = {};
+  let hostCapabilities = {};
   let closed = false;
 
   function send(message) {
@@ -21,7 +30,7 @@ export function createMcpTransport(frame = window) {
       const id = ++nextId;
       const timer = setTimeout(() => {
         pending.delete(id);
-        reject(new Error('等待 Codex 桌面宿主响应超时。'));
+        reject(pendingRequestError(method, '等待 Codex 桌面宿主响应超时。'));
       }, timeout);
       pending.set(id, {method, resolve, reject, timer});
       try {
@@ -51,9 +60,9 @@ export function createMcpTransport(frame = window) {
         if (message.method === 'ui/resource-teardown') {
           closed = true;
           frame.removeEventListener('message', receive);
-          for (const {timer, reject} of pending.values()) {
+          for (const {method, timer, reject} of pending.values()) {
             clearTimeout(timer);
-            reject(new Error('Codex 桌面宿主已断开。'));
+            reject(pendingRequestError(method, 'Codex 桌面宿主已断开。'));
           }
           pending.clear();
           contextListeners.clear();
@@ -81,11 +90,12 @@ export function createMcpTransport(frame = window) {
   function connect() {
     connection ??= request('ui/initialize', {
       protocolVersion: PROTOCOL_VERSION,
-      appInfo: {name: 'Codex Synapse', version: '0.8.0'},
+      appInfo: {name: 'Codex Synapse', version: '0.8.1'},
       appCapabilities: {availableDisplayModes: ['inline', 'fullscreen']},
     }, 12000).then(result => {
       if (result?.protocolVersion !== PROTOCOL_VERSION) throw new Error('当前宿主使用的 MCP Apps 协议版本不受支持。');
       hostContext = result.hostContext ?? {};
+      hostCapabilities = result.hostCapabilities ?? {};
       send({method: 'ui/notifications/initialized'});
       const dimensions = hostContext.containerDimensions ?? {};
       const width = dimensions.width ?? Math.min(frame.innerWidth, dimensions.maxWidth ?? Infinity);
@@ -111,12 +121,34 @@ export function createMcpTransport(frame = window) {
     return data;
   }
 
+  async function canSendFollowUp() {
+    if (!threadEntrypoint || closed) return false;
+    await connect();
+    const {experimental, message} = hostCapabilities;
+    return !closed && Boolean(experimental?.[MESSAGE_EXTENSION] && message?.text &&
+      Object.hasOwn(experimental, MESSAGE_EXTENSION) && Object.hasOwn(message, 'text'));
+  }
+
   return {
     listThreads: options => callTool('synapse_list_threads', typeof options === 'string' ? {cursor: options} : options ?? {}),
     readThread: (threadId, {view} = {}) => callTool('synapse_read_thread', {threadId, view}),
     forkThread: (threadId, turnId) => callTool('synapse_fork_thread', {threadId, turnId}),
     archiveThread: threadId => callTool('synapse_archive_thread', {threadId}),
     unarchiveThread: threadId => callTool('synapse_unarchive_thread', {threadId}),
+    canSendFollowUp,
+    async sendFollowUp(text) {
+      if (typeof text !== 'string' || !text.trim()) throw new Error('请输入追问内容。');
+      if (!await canSendFollowUp()) throw new Error('当前 Codex 入口不支持直接发送追问。');
+      const result = await request('ui/message', {
+        role: 'user',
+        content: [{type: 'text', text}],
+        _meta: {[MESSAGE_EXTENSION]: {target: 'active', send: true}},
+      });
+      if (!result || typeof result !== 'object' || Array.isArray(result)) {
+        throw pendingRequestError('ui/message', 'Codex 桌面宿主未确认发送结果。');
+      }
+      if (result.isError) throw new Error('Codex 桌面宿主未接受追问。');
+    },
     async getHostContext() {
       await connect();
       return hostContext;

@@ -4,9 +4,10 @@ import { createCodexAdapter } from './codex.mjs';
 import { projectThreadForMap, projectThreadForSearch } from './thread-preview.mjs';
 
 const resourceUri = 'ui://codex-synapse/map';
+const threadResourceUri = 'ui://codex-synapse/thread-map';
 const mimeType = 'text/html;profile=mcp-app';
-const resource = { uri: resourceUri, name: '会话地图', mimeType };
-const serverInfo = { name: 'codex-synapse', title: '会话地图', version: '0.8.0' };
+const resources = [resourceUri, threadResourceUri].map(uri => ({ uri, name: '会话地图', mimeType }));
+const serverInfo = { name: 'codex-synapse', title: '会话地图', version: '0.8.1' };
 const extension = 'io.modelcontextprotocol/ui';
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const capabilities = { tools: {}, resources: {}, extensions: { [extension]: {} } };
@@ -23,7 +24,15 @@ const tools = [
     inputSchema: objectSchema, annotations: { readOnlyHint: true, openWorldHint: false },
     _meta: {
       ui: { resourceUri, visibility: ['app'] },
-      'openai/ui': { entrypoints: [{ type: 'global' }, { type: 'thread' }] },
+      'openai/ui': { entrypoints: [{ type: 'global' }] },
+    },
+  },
+  {
+    name: 'synapse_open_thread', title: '会话地图', description: '在当前 Codex 会话中打开会话地图。',
+    inputSchema: objectSchema, annotations: { readOnlyHint: true, openWorldHint: false },
+    _meta: {
+      ui: { resourceUri: threadResourceUri, visibility: ['app'] },
+      'openai/ui': { entrypoints: [{ type: 'thread' }] },
     },
   },
   {
@@ -66,7 +75,7 @@ const tools = [
   },
 ];
 
-async function renderResource() {
+async function renderResource(uri) {
   const files = [
     'index.html', 'styles.css', 'graph.js', 'turn-search-index.js', 'turn-search.js', 'demo.js', 'rich-text.js', 'workspace-state.js',
     'mcp-transport.js', 'preferences.js', 'follow-up.js', 'branch-compare.js', 'app.js',
@@ -78,8 +87,9 @@ async function renderResource() {
 
   // The MCP iframe loads one resource. The local web build uses these same modules separately.
   const module = scripts.map(script => script.replace(/^import[ \t]+[^;]+?\s+from[ \t]+['"]\.\/[^'"]+['"];?[ \t]*\r?\n/gm, '')).join('\n');
+  const entrypoint = uri === threadResourceUri ? ' data-synapse-entrypoint="thread"' : '';
   return html
-    .replace('<html ', '<html data-synapse-host="mcp" ')
+    .replace('<html ', '<html data-synapse-host="mcp"' + entrypoint + ' ')
     .replace(styleTag, () => `<style>${styles.replace(/<\/style/gi, '<\\/style')}</style>`)
     .replace(scriptTag, () => `<script type="module">\n${module.replace(/<\/script/gi, '<\\/script')}\n</script>`);
 }
@@ -100,6 +110,7 @@ async function callTool({ name, arguments: args = {} }) {
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('工具参数必须是对象。');
     switch (name) {
       case 'synapse_open':
+      case 'synapse_open_thread':
         return { content: [] };
       case 'synapse_list_threads': {
         const { cursor, archived } = args;
@@ -150,13 +161,13 @@ async function dispatch(method, params = {}) {
     case 'tools/call':
       return callTool(params);
     case 'resources/list':
-      return { resources: [resource] };
+      return { resources };
     case 'resources/templates/list':
       return { resourceTemplates: [] };
     case 'resources/read':
-      if (params.uri !== resourceUri) throw rpcError(-32602, '未知的 Synapse 资源。');
+      if (!resources.some(resource => resource.uri === params.uri)) throw rpcError(-32602, '未知的 Synapse 资源。');
       return {
-        contents: [{ uri: resourceUri, mimeType, text: await renderResource() }],
+        contents: [{ uri: params.uri, mimeType, text: await renderResource(params.uri) }],
       };
     default:
       throw rpcError(-32601, 'MCP 方法不可用。');
