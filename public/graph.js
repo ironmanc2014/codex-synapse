@@ -53,8 +53,12 @@ export function projectGraph(threads, forkPoints = {}) {
       inherited += 1;
     }
 
-    const cutId = forkPoints[thread.id] ?? history[inherited - 1]?.id;
+    const savedFork = forkPoints[thread.id];
+    const savedCutId = typeof savedFork === 'string' ? savedFork : savedFork?.turnId;
+    const cutId = savedCutId ?? history[inherited - 1]?.id;
     const cutIndex = parentHistory.findIndex(turn => turn.id === cutId);
+    const verifiedPrefix = parentGraph && cutIndex >= 0 && savedFork?.inheritedTurnCount === cutIndex + 1;
+    if (verifiedPrefix) inherited = Math.min(history.length, cutIndex + 1);
     let anchor = null;
     if (parentGraph && cutIndex >= 0) {
       for (let index = cutIndex; index >= 0 && !anchor; index -= 1) {
@@ -62,13 +66,16 @@ export function projectGraph(threads, forkPoints = {}) {
       }
     }
 
-    const ownHistory = history.slice(inherited);
-    const ownTurns = ownHistory.filter(isVisibleTurn);
+    const ownTurns = history.slice(inherited).filter(isVisibleTurn);
     const branch = Boolean(thread.forkedFromId);
-    const hiddenInherited = history.slice(0, inherited).filter(isVisibleTurn).length;
+    const inheritedTurns = history.slice(0, inherited);
+    const visibleInherited = (verifiedPrefix ? parentHistory.slice(0, cutIndex + 1) : inheritedTurns).filter(isVisibleTurn).length;
     const byTurn = new Map();
-    for (const turn of history.slice(0, inherited)) {
-      if (parentGraph?.byTurn.has(turn.id)) byTurn.set(turn.id, parentGraph.byTurn.get(turn.id));
+    for (const [index, turn] of inheritedTurns.entries()) {
+      // A verified legacy fork can assign new IDs to the turns in the copied prefix.
+      const parentTurnId = verifiedPrefix ? parentHistory[index].id : turn.id;
+      const shared = parentGraph?.byTurn.get(parentTurnId);
+      if (shared) byTurn.set(turn.id, shared);
     }
 
     const firstColumn = anchor ? anchor.column + 1 : 0;
@@ -78,7 +85,7 @@ export function projectGraph(threads, forkPoints = {}) {
       const column = firstColumn + index;
       const node = {
         key: keyFor(thread.id, turn?.id), thread, turn, column, branch: branch && index === 0,
-        ordinal: hiddenInherited + index + 1, x: column * COLUMN_STEP, y: currentRow * ROW_STEP,
+        ordinal: visibleInherited + index + 1, x: column * COLUMN_STEP, y: currentRow * ROW_STEP,
         hasForkAnchor: Boolean(anchor),
         canContinue: index === Math.max(0, ownTurns.length - 1),
       };

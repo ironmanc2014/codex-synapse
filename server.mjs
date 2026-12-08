@@ -184,10 +184,26 @@ export function createSynapseServer({ mode, adapter, basePath = '/' }) {
       if (!action) {
         requireMethod(request, response, ['GET']);
         const view = url.searchParams.get('view');
-        if (view !== null && view !== 'map' && view !== 'search') throw httpError(400, '会话视图参数无效。');
+        if (view !== null && view !== 'map' && view !== 'search' && view !== 'turn') throw httpError(400, '会话视图参数无效。');
         const cursor = url.searchParams.get('cursor');
         if (cursor !== null && (view !== 'map' || !MAP_CURSOR_PATTERN.test(cursor) || url.searchParams.getAll('cursor').length !== 1)) {
           throw httpError(400, '地图游标无效。');
+        }
+        const requestedTurn = url.searchParams.get('turnId');
+        if (requestedTurn !== null && (view !== 'turn' || url.searchParams.getAll('turnId').length !== 1)) {
+          throw httpError(400, '会话轮次参数无效。');
+        }
+        if (view === 'turn') {
+          const turnId = identifier(requestedTurn, '会话轮次 ID');
+          if (typeof adapter.readThreadTurn === 'function') {
+            json(response, 200, await adapter.readThreadTurn(id, turnId));
+          } else {
+            const { thread } = await adapter.readThread(id);
+            const turn = thread.turns?.find(item => item.id === turnId);
+            if (!turn) throw httpError(404, '所选回合已更新，请刷新地图。');
+            json(response, 200, { turn });
+          }
+          return;
         }
         if (view === 'map' && typeof adapter.readThreadMap === 'function') {
           json(response, 200, await adapter.readThreadMap(id, {cursor: cursor ?? undefined}));

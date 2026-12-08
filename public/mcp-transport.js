@@ -90,7 +90,7 @@ export function createMcpTransport(frame = window) {
   function connect() {
     connection ??= request('ui/initialize', {
       protocolVersion: PROTOCOL_VERSION,
-      appInfo: {name: 'Codex Synapse', version: '0.8.2'},
+      appInfo: {name: 'Codex Synapse', version: '0.8.3'},
       appCapabilities: {availableDisplayModes: ['inline', 'fullscreen']},
     }, 12000).then(result => {
       if (result?.protocolVersion !== PROTOCOL_VERSION) throw new Error('当前宿主使用的 MCP Apps 协议版本不受支持。');
@@ -131,7 +131,7 @@ export function createMcpTransport(frame = window) {
 
   return {
     listThreads: options => callTool('synapse_list_threads', typeof options === 'string' ? {cursor: options} : options ?? {}),
-    readThread: (threadId, {view, cursor} = {}) => callTool('synapse_read_thread', {threadId, view, cursor}),
+    readThread: (threadId, {view, cursor, turnId} = {}) => callTool('synapse_read_thread', {threadId, view, cursor, turnId}),
     forkThread: (threadId, turnId) => callTool('synapse_fork_thread', {threadId, turnId}),
     archiveThread: threadId => callTool('synapse_archive_thread', {threadId}),
     unarchiveThread: threadId => callTool('synapse_unarchive_thread', {threadId}),

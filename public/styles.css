@@ -388,7 +388,7 @@ h1, h2, h3, p { margin: 0; }
 .canvas__viewport.is-panning, .canvas__viewport.is-pan-mode:active { cursor: grabbing; }
 
 .canvas__world, .canvas__edges, .canvas__nodes { position: absolute; inset: 0; pointer-events: none; }
-.canvas__world { transform-origin: 0 0; }
+.canvas__world { transform-origin: 0 0; will-change: transform; }
 .canvas__edges { width: 100%; height: 100%; overflow: visible; }
 .edge { fill: none; stroke: var(--edge); stroke-width: 2; }
 .edge.is-branch { stroke: var(--edge-branch); stroke-dasharray: 5 4; }
@@ -412,6 +412,7 @@ h1, h2, h3, p { margin: 0; }
 }
 
 .turn-card:hover { border-color: var(--outline-hover); }
+.turn-card.is-dragging { z-index: 2; will-change: transform; }
 .turn-card.is-branch { border-color: var(--branch-border); }
 .turn-card.is-reading-path { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent), var(--shadow); }
 .turn-card.is-selected, .turn-card[aria-pressed='true'] { border-color: var(--outline-selected); box-shadow: 0 0 0 1px var(--focus-ring), var(--shadow); }

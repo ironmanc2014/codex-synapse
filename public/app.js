@@ -19,7 +19,7 @@ const layout = readWorkspaceLayout();
 const firstOpen = !layout.welcomeSeen && Object.keys(layout.views).length === 0;
 const {positions, forkPoints, collapsed} = layout;
 const readingChoices = new Map(Object.entries(layout.readingChoices));
-const preferences = initPreferences({layout, save: () => writeWorkspaceLayout(layout), version: '0.8.2'});
+const preferences = initPreferences({layout, save: () => writeWorkspaceLayout(layout), version: '0.8.3'});
 const followUpDialog = createFollowUpDialog({
   preferences,
   openThread: id => openNative(nativeThreadLink(id)),
@@ -54,18 +54,20 @@ const state = {
   threadFollowUp: false,
 };
 const camera = {x: 0, y: 0, scale: 1};
-const WINDOWED_CANVAS_THRESHOLD = 320;
+const WINDOWED_CANVAS_THRESHOLD = 100;
 const nodeElements = new Map();
+const edgeElements = new Map();
 const previewScroll = new Map();
+const pendingPreviews = new Map();
 let mapSnapshots = new Map();
 let mapWorkspace;
 let shown = state.graph;
 let shownNodes = new Map();
 let outgoingNodes = new Set();
-let paintedEdges = [];
-let paintedReadingPath;
-let paintedDraft;
+let draftEdge;
 let canvasFrame = 0;
+let previewFrame = 0;
+let gestureFrame = 0;
 let displayedZoom;
 let gesture;
 let suppressClick = false;
@@ -170,11 +172,12 @@ async function listPage(cursor) {
   return api('threads' + (params.size ? '?' + params : ''));
 }
 
-function readThread(id, view, cursor) {
-  if (transport) return transport.readThread(id, view === 'full' ? undefined : {view, cursor});
+function readThread(id, view, {cursor, turnId} = {}) {
+  if (transport) return transport.readThread(id, view === 'full' ? undefined : {view, cursor, turnId});
   const params = new URLSearchParams();
   if (view !== 'full') params.set('view', view);
   if (cursor) params.set('cursor', cursor);
+  if (turnId) params.set('turnId', turnId);
   return api('threads/' + encodeURIComponent(id) + (params.size ? '?' + params : ''));
 }
 
@@ -227,7 +230,7 @@ async function loadMapSnapshot(summary, previous, quiet) {
   if (quiet && canReuseMap(summary, previous)) return previous;
 
   const cursor = quiet ? previous?.cursor : undefined;
-  let result = await readThread(summary.id, 'map', cursor);
+  let result = await readThread(summary.id, 'map', {cursor});
   let turns = result.mode === 'append' ? cursor && appendMapTurns(previous.thread.turns, result.thread.turns) : result.thread.turns;
   if (!turns && cursor) {
     result = await readThread(summary.id, 'map');
@@ -250,6 +253,11 @@ async function loadMapSnapshot(summary, previous, quiet) {
 }
 
 async function loadFullTurn(node) {
+  if (!state.demo && !state.cache.has('full:' + node.thread.id)) {
+    const {turn} = await readThread(node.thread.id, 'turn', {turnId: node.turn.id});
+    if (turn?.id !== node.turn.id) throw new Error('所选回合已更新，请刷新地图。');
+    return {...node.turn, ...turn};
+  }
   const thread = await loadThread(node.thread, 'full');
   const turn = thread.turns.find(item => item.id === node.turn.id);
   if (!turn) throw new Error('所选回合已更新，请刷新地图。');
@@ -418,6 +426,7 @@ async function loadWorkspace({savedCamera = null, defaultCamera = false, threadI
       renderThreads();
       return;
     }
+    if (gesture?.moved) finishGesture();
     const previousSelection = quiet ? selectedNode() : null;
     state.hydrated = hydrated;
     // Keep automatic rows stable when refreshing the catalogue or changing its order.
@@ -489,15 +498,18 @@ function placeCard(node, card) {
   card.style.top = y + 'px';
 }
 
-function edgePath(start, end, className = '') {
+function edgeGeometry(start, end) {
   const sx = start.x + CARD_WIDTH;
   const sy = start.y + CARD_HEIGHT / 2;
   const ex = end.x;
   const ey = end.y + CARD_HEIGHT / 2;
   const handle = Math.max(25, Math.abs(ex - sx) * 0.46);
+  return ['M', sx, sy, 'C', sx + handle, sy, ex - handle, ey, ex, ey].join(' ');
+}
+
+function edgePath(className) {
   const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  path.setAttribute('class', className ? 'edge ' + className : 'edge');
-  path.setAttribute('d', ['M', sx, sy, 'C', sx + handle, sy, ex - handle, ey, ex, ey].join(' '));
+  path.setAttribute('class', className);
   return path;
 }
 
@@ -516,7 +528,7 @@ function canvasBounds() {
   };
 }
 
-function drawEdges(bounds = canvasBounds(), force = false) {
+function drawEdges(bounds = canvasBounds()) {
   if (state.tab !== 'map') return;
   const edges = bounds ? shown.edges.filter(edge => {
     const start = point(shownNodes.get(edge.source));
@@ -528,25 +540,47 @@ function drawEdges(bounds = canvasBounds(), force = false) {
       && Math.min(start.y, end.y) + CARD_HEIGHT / 2 <= bounds.bottom
       && Math.max(start.y, end.y) + CARD_HEIGHT / 2 >= bounds.top;
   }) : shown.edges;
-  if (!force && paintedDraft === followUpAnchor && paintedReadingPath === readingPath
-      && paintedEdges.length === edges.length && paintedEdges.every((edge, index) => edge === edges[index])) return;
-  paintedEdges = edges;
-  paintedReadingPath = readingPath;
-  paintedDraft = followUpAnchor;
-  const paths = edges.map(edge => {
-    const path = edgePath(point(shownNodes.get(edge.source)), point(shownNodes.get(edge.target)), edge.branch ? 'is-branch' : '');
-    if (readingPath?.edges.has(edge)) path.classList.add('is-reading-path');
-    return path;
-  });
+  const visible = new Set(edges);
+  for (const [edge, path] of edgeElements) {
+    if (visible.has(edge)) continue;
+    path.remove();
+    edgeElements.delete(edge);
+  }
+  const added = document.createDocumentFragment();
+  for (const edge of edges) {
+    let path = edgeElements.get(edge);
+    if (!path) {
+      path = edgePath(edge.branch ? 'edge is-branch' : 'edge');
+      updateEdgePosition(edge, path);
+      edgeElements.set(edge, path);
+      added.append(path);
+    }
+    path.classList.toggle('is-reading-path', Boolean(readingPath?.edges.has(edge)));
+  }
+  edgeLayer.append(added);
+  updateDraftEdge();
+}
+
+function updateEdgePosition(edge, path) {
+  path.setAttribute('d', edgeGeometry(point(shownNodes.get(edge.source)), point(shownNodes.get(edge.target))));
+}
+
+function updateDraftEdge() {
   const source = shownNodes.get(followUpAnchor);
   if (source) {
     const start = point(source);
     const end = draftPoint(start);
     draftMount.style.left = end.x + 'px';
     draftMount.style.top = end.y + 'px';
-    paths.push(edgePath(start, end, 'is-draft'));
+    if (!draftEdge) {
+      draftEdge = edgePath('edge is-draft');
+      edgeLayer.append(draftEdge);
+    }
+    draftEdge.setAttribute('d', edgeGeometry(start, end));
+  } else if (draftEdge) {
+    draftEdge.remove();
+    draftEdge = undefined;
   }
-  edgeLayer.replaceChildren(...paths);
 }
 
 function toolItems(turn) {
@@ -751,7 +785,9 @@ function updateCardSelection(key, card) {
 }
 
 function removeCanvasCard(key, card) {
-  observer?.unobserve(card.querySelector('.turn-card__preview'));
+  const body = card.querySelector('.turn-card__preview');
+  observer?.unobserve(body);
+  pendingPreviews.delete(body);
   card.remove();
   nodeElements.delete(key);
 }
@@ -819,8 +855,12 @@ function renderGraph({preserveCards = false} = {}) {
     }
   } else {
     observer?.disconnect();
+    pendingPreviews.clear();
     nodeElements.clear();
     nodeLayer.replaceChildren();
+    edgeElements.clear();
+    edgeLayer.replaceChildren();
+    draftEdge = undefined;
   }
   paintCanvas();
   get('canvas-title').textContent = state.scope === 'focus' && state.focusId ? threadTitle(threadById(state.focusId) ?? {}) : '会话地图';
@@ -1290,7 +1330,7 @@ async function openNative(url) {
   }
 }
 
-function updateCamera() {
+function updateCamera(persist = true) {
   world.style.transform = 'translate(' + camera.x + 'px, ' + camera.y + 'px) scale(' + camera.scale + ')';
   const percentage = Math.round(camera.scale * 100) + '%';
   if (displayedZoom !== percentage) {
@@ -1298,10 +1338,14 @@ function updateCamera() {
     get('zoom-level').textContent = percentage;
     get('reset-zoom').setAttribute('aria-label', '缩放选项，当前 ' + percentage);
   }
-  get('zoom-in').disabled = camera.scale >= MAX_CAMERA_SCALE;
-  get('zoom-out').disabled = camera.scale <= MIN_CAMERA_SCALE;
-  clearTimeout(viewTimer);
-  viewTimer = setTimeout(storeView, 200);
+  const zoomIn = get('zoom-in');
+  const zoomOut = get('zoom-out');
+  if (zoomIn.disabled !== (camera.scale >= MAX_CAMERA_SCALE)) zoomIn.disabled = camera.scale >= MAX_CAMERA_SCALE;
+  if (zoomOut.disabled !== (camera.scale <= MIN_CAMERA_SCALE)) zoomOut.disabled = camera.scale <= MIN_CAMERA_SCALE;
+  if (persist) {
+    clearTimeout(viewTimer);
+    viewTimer = setTimeout(storeView, 200);
+  }
   scheduleCanvasWindow();
 }
 
@@ -1361,11 +1405,35 @@ let spacePanUsed = false;
 let wheelFrame = 0;
 let wheelExponent = 0;
 let wheelAnchor;
+let wheelPanX = 0;
+let wheelPanY = 0;
+let wheelIdleTimer;
 
 function stopWheelZoom() {
   cancelAnimationFrame(wheelFrame);
   wheelFrame = 0;
   wheelExponent = 0;
+  wheelPanX = 0;
+  wheelPanY = 0;
+}
+
+function schedulePreviewPaint() {
+  if (previewFrame || !pendingPreviews.size || gesture?.moved || wheelIdleTimer) return;
+  previewFrame = requestAnimationFrame(() => {
+    previewFrame = 0;
+    if (gesture?.moved || wheelIdleTimer) return;
+    let rendered = 0;
+    for (const [body, visible] of pendingPreviews) {
+      pendingPreviews.delete(body);
+      if (!body.isConnected) continue;
+      if (visible) {
+        body.renderPreview();
+        rendered += 1;
+        if (rendered === 3) break;
+      } else body.releasePreview();
+    }
+    schedulePreviewPaint();
+  });
 }
 
 viewport.addEventListener('pointerdown', event => {
@@ -1379,7 +1447,7 @@ viewport.addEventListener('pointerdown', event => {
   if (pan || event.target.closest('.turn-card__grip')) event.preventDefault();
   if (spacePan) spacePanUsed = true;
   stopWheelZoom();
-  const node = pan ? null : shown.nodes.find(item => item.key === card?.dataset.node);
+  const node = pan ? null : shownNodes.get(card?.dataset.node);
   gesture = {
     id: event.pointerId, x: event.clientX, y: event.clientY, node,
     origin: node ? {...point(node)} : {...camera},
@@ -1393,44 +1461,81 @@ window.addEventListener('pointermove', event => {
   const dx = event.clientX - gesture.x;
   const dy = event.clientY - gesture.y;
   if (!gesture.moved && Math.hypot(dx, dy) < 5) return;
-  if (!gesture.moved) viewport.setPointerCapture(event.pointerId);
-  gesture.moved = true;
-  viewport.classList.add('is-panning');
-  const {node, origin} = gesture;
-  if (node) {
-    positions[node.key] = {x: origin.x + dx / camera.scale, y: origin.y + dy / camera.scale};
-    const card = nodeElements.get(node.key);
-    if (card) placeCard(node, card);
-    drawEdges(undefined, true);
-  } else {
-    camera.x = origin.x + dx;
-    camera.y = origin.y + dy;
-    updateCamera();
+  if (!gesture.moved) {
+    viewport.setPointerCapture(event.pointerId);
+    gesture.moved = true;
+    viewport.classList.add('is-panning');
+    if (gesture.node) {
+      gesture.edges = shown.edges.filter(edge => edge.source === gesture.node.key || edge.target === gesture.node.key);
+      nodeElements.get(gesture.node.key)?.classList.add('is-dragging');
+    }
   }
+  gesture.delta = {x: dx, y: dy};
+  if (!gestureFrame) gestureFrame = requestAnimationFrame(applyGesture);
 });
+
+function applyGesture() {
+  cancelAnimationFrame(gestureFrame);
+  gestureFrame = 0;
+  const {node, origin, delta, edges} = gesture;
+  if (node) {
+    const x = delta.x / camera.scale;
+    const y = delta.y / camera.scale;
+    positions[node.key] = {x: origin.x + x, y: origin.y + y};
+    const card = nodeElements.get(node.key);
+    if (card) card.style.transform = 'translate3d(' + x + 'px, ' + y + 'px, 0)';
+    for (const edge of edges) {
+      const path = edgeElements.get(edge);
+      if (path && shownNodes.has(edge.source) && shownNodes.has(edge.target)) updateEdgePosition(edge, path);
+    }
+    if (followUpAnchor === node.key) updateDraftEdge();
+  } else {
+    camera.x = origin.x + delta.x;
+    camera.y = origin.y + delta.y;
+    updateCamera(false);
+  }
+}
 
 function finishGesture({revert = false} = {}) {
   const finished = gesture;
   if (!finished) return;
+  if (gestureFrame) {
+    if (!revert) applyGesture();
+    else {
+      cancelAnimationFrame(gestureFrame);
+      gestureFrame = 0;
+    }
+  }
   gesture = undefined;
   viewport.classList.remove('is-panning');
   if (viewport.hasPointerCapture(finished.id)) viewport.releasePointerCapture(finished.id);
   if (finished.moved) {
     suppressClick = true;
     setTimeout(() => { suppressClick = false; }, 0);
-    if (revert && finished.node) {
+    if (finished.node) {
       const key = finished.node.key;
-      if (finished.previousPosition) positions[key] = finished.previousPosition;
-      else delete positions[key];
+      if (revert) {
+        if (finished.previousPosition) positions[key] = finished.previousPosition;
+        else delete positions[key];
+      }
       const card = nodeElements.get(key);
-      if (card) placeCard(finished.node, card);
-      drawEdges(undefined, true);
+      if (card) {
+        placeCard(finished.node, card);
+        card.style.transform = '';
+        card.classList.remove('is-dragging');
+      }
+      for (const edge of finished.edges) {
+        const path = edgeElements.get(edge);
+        if (path && shownNodes.has(edge.source) && shownNodes.has(edge.target)) updateEdgePosition(edge, path);
+      }
+      drawEdges();
     } else if (revert) {
       Object.assign(camera, finished.origin);
       updateCamera();
     }
     storeView();
   }
+  schedulePreviewPaint();
 }
 
 function endGesture(event) {
@@ -1455,6 +1560,11 @@ viewport.addEventListener('wheel', event => {
   if (!modified && !state.panMode && event.target.closest('.turn-card__preview')) return;
   event.preventDefault();
   if (gesture) return;
+  clearTimeout(wheelIdleTimer);
+  wheelIdleTimer = setTimeout(() => {
+    wheelIdleTimer = undefined;
+    schedulePreviewPaint();
+  }, 120);
   const {wheelMode, wheelSpeed} = document.documentElement.dataset;
   const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1;
   const dx = event.deltaX * units;
@@ -1471,9 +1581,14 @@ viewport.addEventListener('wheel', event => {
       zoom(factor, wheelAnchor.x, wheelAnchor.y);
     });
   } else {
-    camera.x -= event.shiftKey ? dy || dx : dx;
-    camera.y -= event.shiftKey ? 0 : dy;
-    updateCamera();
+    wheelPanX -= event.shiftKey ? dy || dx : dx;
+    wheelPanY -= event.shiftKey ? 0 : dy;
+    if (!wheelFrame) wheelFrame = requestAnimationFrame(() => {
+      camera.x += wheelPanX;
+      camera.y += wheelPanY;
+      stopWheelZoom();
+      updateCamera();
+    });
   }
 }, {passive: false});
 
@@ -1495,7 +1610,8 @@ async function forkAt(node) {
       const result = transport ? await transport.forkThread(node.thread.id, node.turn.id)
         : await api('threads/' + encodeURIComponent(node.thread.id) + '/fork', {turnId: node.turn.id});
       child = result.thread;
-      forkPoints[child.id] = result.forkedFromTurnId ?? node.turn.id;
+      const turnId = result.forkedFromTurnId ?? node.turn.id;
+      forkPoints[child.id] = result.inheritedTurnCount == null ? turnId : {turnId, inheritedTurnCount: result.inheritedTurnCount};
     }
     collapsed.delete(node.key);
     writeWorkspaceLayout(layout);
@@ -1506,7 +1622,8 @@ async function forkAt(node) {
     updateControls();
   }
   if (child) {
-    await loadCatalog({threadId: child.id});
+    requestMap();
+    await loadCatalog({threadId: child.id, quiet: true});
     notify('已从选中回合创建分支');
   }
 }
@@ -1990,9 +2107,9 @@ get('welcome-dialog').addEventListener('close', () => {
 if ('IntersectionObserver' in window) {
   observer = new IntersectionObserver(entries => {
     for (const entry of entries) {
-      if (entry.isIntersecting) entry.target.renderPreview();
-      else entry.target.releasePreview();
+      if (entry.target.isConnected) pendingPreviews.set(entry.target, entry.isIntersecting);
     }
+    schedulePreviewPaint();
   }, {root: viewport, rootMargin: '100px'});
 }
 if ('ResizeObserver' in window) new ResizeObserver(scheduleCanvasWindow).observe(viewport);

@@ -4,8 +4,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { promisify } from 'node:util';
-import { projectThreadForMap } from './thread-preview.mjs';
+import { isDeepStrictEqual, promisify } from 'node:util';
+import { projectMapTurn, projectThreadForMap } from './thread-preview.mjs';
 
 const runFile = promisify(execFile);
 const rpcTimeoutMs = 60_000;
@@ -46,7 +46,19 @@ function missingTurnList(error) {
     (error.rpcCode === -32600 && /unknown (?:method|variant).*thread\/turns\/list/i.test(error.message));
 }
 
-function openConnection(executable, env, onClose) {
+function isSyntheticTurnId(id) {
+  return /^rollout-\d+$/.test(id);
+}
+
+function sameInheritedTurn(expected, actual) {
+  if (!isSyntheticTurnId(expected.id)) return expected.id === actual.id;
+  if (!isSyntheticTurnId(actual.id)) return false;
+  // Legacy projection can assign fresh turn and item IDs when it rebuilds a fork's history.
+  const contents = turn => turn.items.map(({ id, ...item }) => item);
+  return isDeepStrictEqual(contents(expected), contents(actual));
+}
+
+function openConnection(executable, env, onClose, capabilities) {
   const child = spawn(executable, ['app-server', '--stdio'], { env, windowsHide: true });
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const pending = new Map();
@@ -129,7 +141,8 @@ function openConnection(executable, env, onClose) {
   });
 
   connection.ready = connection.request('initialize', {
-    clientInfo: { name: 'codex_synapse', title: 'Codex Synapse', version: '0.1.0' }
+    clientInfo: { name: 'codex_synapse', title: 'Codex Synapse', version: '0.1.0' },
+    capabilities,
   }).then(() => send({ method: 'initialized' }));
   return connection;
 }
@@ -137,7 +150,7 @@ function openConnection(executable, env, onClose) {
 async function checkHistoricalForkSupport(executable, env) {
   const schemaDir = await mkdtemp(join(tmpdir(), 'codex-synapse-schema-'));
   try {
-    await runFile(executable, ['app-server', 'generate-ts', '--out', schemaDir], {
+    await runFile(executable, ['app-server', 'generate-ts', '--experimental', '--out', schemaDir], {
       env,
       timeout: rpcTimeoutMs,
       windowsHide: true
@@ -147,6 +160,7 @@ async function checkHistoricalForkSupport(executable, env) {
     if (!/\blastTurnId\??\s*:/.test(schema)) {
       throw new Error('ThreadForkParams has no lastTurnId');
     }
+    return { beforeTurnId: /\bbeforeTurnId\??\s*:/.test(schema) };
   } catch (error) {
     throw adapterError('This Codex executable does not expose historical forks. Update Codex to use this action.', 501, error);
   } finally {
@@ -178,31 +192,29 @@ export function createCodexAdapter({
     return active.request(method, params);
   }
 
-  async function readTurnPages(threadId, sortDirection) {
-    const turns = [];
+  async function readHistoryPages(method, params, projectEntry) {
+    const entries = [];
     const seen = new Set();
     let cursor;
     let backwardsCursor;
     do {
-      const page = await request('thread/turns/list', {
-        threadId,
-        cursor,
-        limit: historyPageSize,
-        sortDirection,
-        itemsView: 'full'
-      });
+      const page = await request(method, { ...params, cursor, limit: historyPageSize });
       if (!Array.isArray(page?.data) || (page.nextCursor != null && !isNativeCursor(page.nextCursor))) {
         throw adapterError('Codex returned an invalid history page', 502);
       }
       if (cursor === undefined) backwardsCursor = page.backwardsCursor;
-      turns.push(...page.data);
+      for (const entry of page.data) entries.push(projectEntry ? projectEntry(entry) : entry);
       cursor = page.nextCursor;
       if (cursor) {
         if (seen.has(cursor)) throw adapterError('Codex returned a repeated history cursor', 502);
         seen.add(cursor);
       }
     } while (cursor);
-    return { turns, backwardsCursor };
+    return { entries, backwardsCursor };
+  }
+
+  function readTurnPages(threadId, sortDirection, projectEntry) {
+    return readHistoryPages('thread/turns/list', { threadId, sortDirection, itemsView: 'full' }, projectEntry);
   }
 
   async function readThread(id) {
@@ -210,8 +222,29 @@ export function createCodexAdapter({
     if (thread.historyMode !== 'paginated') {
       return request('thread/read', { threadId: id, includeTurns: true });
     }
-    const { turns } = await readTurnPages(id, 'asc');
+    const { entries: turns } = await readTurnPages(id, 'asc');
     return { thread: { ...thread, turns } };
+  }
+
+  async function readThreadTurn(threadId, turnId) {
+    try {
+      const { entries: items } = await readHistoryPages('thread/items/list', {
+        threadId, turnId, sortDirection: 'asc'
+      }, entry => {
+        if (entry?.turnId !== turnId || !entry.item || typeof entry.item.type !== 'string') {
+          throw adapterError('Codex returned an invalid turn item', 502);
+        }
+        return entry.item;
+      });
+      if (items.length) return { turn: { id: turnId, items } };
+      // An empty result can also mean the requested turn no longer exists.
+    } catch (error) {
+      if (![-32600, -32601, -32602].includes(error.rpcCode)) throw error;
+    }
+    const { thread } = await readThread(threadId);
+    const turn = thread.turns?.find(item => item.id === turnId);
+    if (!turn) throw adapterError('所选回合已更新，请刷新地图。', 404);
+    return { turn };
   }
 
   function rememberMapCursor(thread, nativeCursor, anchorId, verifiedAt) {
@@ -274,17 +307,98 @@ export function createCodexAdapter({
 
     let snapshot;
     try {
-      snapshot = await readTurnPages(id, 'desc');
+      snapshot = await readTurnPages(id, 'desc', projectMapTurn);
     } catch (error) {
       if (!missingTurnList(error)) throw error;
       const stored = await request('thread/read', { threadId: id, includeTurns: true });
       return projectThreadForMap({ ...stored, cursor: null, mode: 'replace' });
     }
-    const { turns, backwardsCursor } = snapshot;
+    const { entries: turns, backwardsCursor } = snapshot;
     const nextCursor = hasReliableTurnIds(turns)
       ? rememberMapCursor(thread, backwardsCursor, turns[0]?.id, Date.now())
       : null;
-    return projectThreadForMap({ thread: { ...thread, turns: turns.reverse() }, cursor: nextCursor, mode: 'replace' });
+    return { thread: { ...thread, turns: turns.reverse() }, cursor: nextCursor, mode: 'replace' };
+  }
+
+  async function readForkTail(thread) {
+    if (thread.historyMode === 'paginated') {
+      const { data } = await request('thread/turns/list', {
+        threadId: thread.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
+      });
+      return data[0];
+    }
+    const { thread: stored } = await readThread(thread.id);
+    return stored.turns.at(-1);
+  }
+
+  async function forkLegacyTurn(id, turnId, support) {
+    const { thread: parent } = await readThread(id);
+    const selected = parent.turns.findIndex(turn => turn.id === turnId);
+    if (selected < 0) throw adapterError('所选回合已更新，请刷新地图。', 404);
+    if (parent.turns[selected].status === 'inProgress') {
+      throw adapterError('该回合仍在进行，请等它结束后再分支。', 409);
+    }
+
+    const nextTurn = parent.turns[selected + 1];
+    let thread;
+    if (nextTurn) {
+      if (!support.beforeTurnId || isSyntheticTurnId(nextTurn.id)) {
+        throw adapterError('当前 Codex 无法在所选旧版回合精确分支。', 422);
+      }
+      const experimental = openConnection(executable, env, () => {}, { experimentalApi: true });
+      try {
+        await experimental.ready;
+        ({ thread } = await experimental.request('thread/fork', {
+          threadId: id, beforeTurnId: nextTurn.id, excludeTurns: true,
+        }));
+      } finally {
+        experimental.close();
+      }
+    } else {
+      ({ thread } = await request('thread/fork', { threadId: id, excludeTurns: true }));
+    }
+
+    if (!thread?.id || thread.id === id || thread.forkedFromId !== id) {
+      throw adapterError('Codex 返回了无效的新分支。', 502);
+    }
+    const { thread: child } = await readThread(thread.id);
+    const inheritedTurnCount = selected + 1;
+    const inheritedTurns = parent.turns.slice(0, inheritedTurnCount);
+    if (child.id !== thread.id || child.turns.length !== inheritedTurnCount ||
+      !inheritedTurns.every((turn, index) => sameInheritedTurn(turn, child.turns[index]))) {
+      throw adapterError(`无法验证新分支 ${thread.id} 的结束位置。`, 502);
+    }
+    return { thread, forkedFromTurnId: turnId, inheritedTurnCount };
+  }
+
+  async function verifyHistoricalFork(parentId, turnId, thread) {
+    if (!thread?.id || thread.id === parentId ||
+      (thread.forkedFromId != null && thread.forkedFromId !== parentId)) {
+      throw adapterError('Codex 返回了无效的新分支。', 502);
+    }
+    if ((await readForkTail(thread))?.id === turnId) return thread;
+
+    // Older servers can accept the request while ignoring its cutoff. Revert only a new,
+    // inactive child whose entire history still matches a prefix of the source.
+    const { thread: parent } = await readThread(parentId);
+    const { thread: child } = await readThread(thread.id);
+    const cutoff = child.turns.findIndex(turn => turn.id === turnId);
+    const unwanted = child.turns[cutoff + 1];
+    if (cutoff < 0 || !unwanted || child.id !== thread.id || child.forkedFromId !== parentId ||
+      child.status?.type === 'active' || child.turns.at(-1)?.status === 'inProgress' ||
+      !hasReliableTurnIds(child.turns) ||
+      !child.turns.every((turn, index) => turn.id === parent.turns[index]?.id)) {
+      throw adapterError(`无法验证新分支 ${thread.id} 的结束位置。`, 502);
+    }
+    const { thread: reverted } = await request('thread/revert', {
+      threadId: thread.id, beforeTurnId: unwanted.id,
+    }).catch(error => {
+      throw adapterError(`无法将新分支 ${child.id} 截断到所选回合。`, 502, error);
+    });
+    if (reverted?.id !== thread.id || (await readForkTail(reverted))?.id !== turnId) {
+      throw adapterError(`无法验证新分支 ${thread.id} 的结束位置。`, 502);
+    }
+    return reverted;
   }
 
   return {
@@ -292,6 +406,7 @@ export function createCodexAdapter({
       return request('thread/list', { cursor, cwd, searchTerm, archived, limit, sortKey: 'updated_at' });
     },
     readThread,
+    readThreadTurn,
     readThreadMap,
     archiveThread(id) {
       return request('thread/archive', { threadId: id });
@@ -300,19 +415,24 @@ export function createCodexAdapter({
       return request('thread/unarchive', { threadId: id });
     },
     async forkThread(id, turnId) {
-      if (turnId !== undefined && turnId !== null) {
-        if (typeof turnId !== 'string' || !turnId.trim()) {
-          throw adapterError('A historical fork requires a nonempty turn ID', 400);
-        }
-        historicalForkSupport ??= checkHistoricalForkSupport(executable, env);
-        await historicalForkSupport;
+      if (turnId == null) {
+        const { thread } = await request('thread/fork', { threadId: id, excludeTurns: true });
+        return { thread, forkedFromTurnId: null };
       }
+      if (typeof turnId !== 'string' || !turnId.trim()) {
+        throw adapterError('A historical fork requires a nonempty turn ID', 400);
+      }
+
+      historicalForkSupport ??= checkHistoricalForkSupport(executable, env);
+      const support = await historicalForkSupport;
+      if (isSyntheticTurnId(turnId)) return forkLegacyTurn(id, turnId, support);
+
       const { thread } = await request('thread/fork', {
         threadId: id,
         lastTurnId: turnId,
         excludeTurns: true
       });
-      return { thread, forkedFromTurnId: turnId ?? null };
+      return { thread: await verifyHistoricalFork(id, turnId, thread), forkedFromTurnId: turnId };
     },
     close() {
       connection?.close();

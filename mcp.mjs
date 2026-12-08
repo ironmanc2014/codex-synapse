@@ -7,7 +7,7 @@ const resourceUri = 'ui://codex-synapse/map';
 const threadResourceUri = 'ui://codex-synapse/thread-map';
 const mimeType = 'text/html;profile=mcp-app';
 const resources = [resourceUri, threadResourceUri].map(uri => ({ uri, name: '会话地图', mimeType }));
-const serverInfo = { name: 'codex-synapse', title: '会话地图', version: '0.8.2' };
+const serverInfo = { name: 'codex-synapse', title: '会话地图', version: '0.8.3' };
 const extension = 'io.modelcontextprotocol/ui';
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const capabilities = { tools: {}, resources: {}, extensions: { [extension]: {} } };
@@ -51,12 +51,16 @@ const tools = [
       ...threadSchema,
       properties: {
         ...threadSchema.properties,
-        view: { type: 'string', enum: ['map', 'search'] },
+        view: { type: 'string', enum: ['map', 'search', 'turn'] },
         cursor: { type: 'string', pattern: mapCursorPattern.source },
+        turnId: identifierSchema,
       },
       dependentSchemas: {
         cursor: { properties: { view: { const: 'map' } }, required: ['view'] },
+        turnId: { properties: { view: { const: 'turn' } }, required: ['view'] },
       },
+      if: { properties: { view: { const: 'turn' } }, required: ['view'] },
+      then: { required: ['turnId'] },
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
     _meta: { ui: { visibility: ['app'] } },
@@ -130,12 +134,14 @@ async function callTool({ name, arguments: args = {} }) {
       }
       case 'synapse_read_thread': {
         const {view, cursor} = args;
-        if (view !== undefined && view !== 'map' && view !== 'search') throw new Error('会话视图参数无效。');
+        if (view !== undefined && view !== 'map' && view !== 'search' && view !== 'turn') throw new Error('会话视图参数无效。');
         if (cursor !== undefined && (view !== 'map' || typeof cursor !== 'string' || !mapCursorPattern.test(cursor))) {
           throw new Error('地图游标无效。');
         }
+        if (args.turnId !== undefined && view !== 'turn') throw new Error('会话轮次参数无效。');
         const threadId = identifier(args.threadId, '会话 ID');
         if (view === 'map') return privateResult(await adapter.readThreadMap(threadId, {cursor}));
+        if (view === 'turn') return privateResult(await adapter.readThreadTurn(threadId, identifier(args.turnId, '会话轮次 ID')));
         const result = await adapter.readThread(threadId);
         if (view === 'search') return privateResult(projectThreadForSearch(result));
         return privateResult(result);

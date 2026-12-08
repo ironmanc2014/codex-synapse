@@ -24,7 +24,7 @@ function textPreview(limit, separatorLength) {
   };
 }
 
-function projectTurn(turn) {
+export function projectMapTurn(turn) {
   const user = textPreview(3_000, 1);
   const assistant = textPreview(12_000, 2);
   const items = [];
@@ -53,7 +53,7 @@ function projectTurn(turn) {
 
 export function projectThreadForMap(result) {
   const { thread } = result;
-  return { ...result, thread: { ...thread, turns: (thread.turns ?? []).map(projectTurn) } };
+  return { ...result, thread: { ...thread, turns: (thread.turns ?? []).map(projectMapTurn) } };
 }
 
 function projectSearchTurn({ id, items }) {

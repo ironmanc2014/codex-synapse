@@ -1,6 +1,6 @@
 {
   "name": "codex-synapse",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "description": "Browse local Codex chats and their branches on a conversation map.",
   "mcpServers": "./.mcp.json",
   "interface": {
