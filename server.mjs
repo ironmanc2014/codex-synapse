@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { projectThreadForMap, projectThreadForSearch } from './thread-preview.mjs';
 
 const LOOPBACK = '127.0.0.1';
 const DEFAULT_PORT = 4317;
@@ -16,6 +17,13 @@ const ASSETS = new Map([
   ['/app.js', ['app.js', JAVASCRIPT]],
   ['/demo.js', ['demo.js', JAVASCRIPT]],
   ['/graph.js', ['graph.js', JAVASCRIPT]],
+  ['/turn-search-index.js', ['turn-search-index.js', JAVASCRIPT]],
+  ['/turn-search.js', ['turn-search.js', JAVASCRIPT]],
+  ['/rich-text.js', ['rich-text.js', JAVASCRIPT]],
+  ['/workspace-state.js', ['workspace-state.js', JAVASCRIPT]],
+  ['/preferences.js', ['preferences.js', JAVASCRIPT]],
+  ['/follow-up.js', ['follow-up.js', JAVASCRIPT]],
+  ['/branch-compare.js', ['branch-compare.js', JAVASCRIPT]],
   ['/mcp-transport.js', ['mcp-transport.js', JAVASCRIPT]],
 ]);
 
@@ -89,24 +97,36 @@ async function readJson(request) {
   return data;
 }
 
-function requiredString(value, maxLength, message) {
-  if (typeof value !== 'string' || !value.trim() || value.length > maxLength) {
-    throw httpError(400, message);
-  }
-  return value.trim();
+function identifier(value, name) {
+  if (typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value)) return value;
+  throw httpError(400, name + '无效。');
 }
 
 function threadId(segment) {
+  let value;
   try {
-    const id = decodeURIComponent(segment);
-    if (/^[A-Za-z0-9_-]{1,128}$/.test(id)) return id;
+    value = decodeURIComponent(segment);
   } catch {
-    // An invalid path escape is also an invalid thread ID.
+    throw httpError(400, '会话 ID 无效。');
   }
-  throw httpError(400, '会话 ID 无效。');
+  return identifier(value, '会话 ID');
 }
 
-export function createSynapseServer({ mode, adapter }) {
+function normalizeBasePath(basePath) {
+  if (basePath === '/') return '';
+  if (
+    typeof basePath !== 'string' ||
+    basePath !== basePath.trim() ||
+    !/^(?:\/[A-Za-z0-9._~-]+)+\/?$/.test(basePath) ||
+    basePath.split('/').some(segment => segment === '.' || segment === '..')
+  ) {
+    throw new Error('--base-path 必须是 / 或 /synapse 这样的绝对路径。');
+  }
+  return basePath.replace(/\/$/, '');
+}
+
+export function createSynapseServer({ mode, adapter, basePath = '/' }) {
+  const prefix = normalizeBasePath(basePath);
   const server = createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -115,7 +135,15 @@ export function createSynapseServer({ mode, adapter }) {
     try {
       const origin = requestOrigin(request);
       const url = new URL(request.url, origin);
-      const asset = ASSETS.get(url.pathname);
+      if (prefix && url.pathname === prefix) {
+        requireMethod(request, response, ['GET', 'HEAD']);
+        response.writeHead(308, { Location: prefix + '/' + url.search });
+        response.end();
+        return;
+      }
+      if (!url.pathname.startsWith(prefix + '/')) throw httpError(404, '页面不存在。');
+      const pathname = url.pathname.slice(prefix.length);
+      const asset = ASSETS.get(pathname);
 
       if (asset) {
         requireMethod(request, response, ['GET', 'HEAD']);
@@ -125,39 +153,55 @@ export function createSynapseServer({ mode, adapter }) {
         return;
       }
 
-      if (!url.pathname.startsWith('/api/')) throw httpError(404, '页面不存在。');
+      if (!pathname.startsWith('/api/')) throw httpError(404, '页面不存在。');
       authorizeApi(request, origin);
 
-      if (url.pathname === '/api/status') {
+      if (pathname === '/api/status') {
         requireMethod(request, response, ['GET']);
         json(response, 200, { mode });
         return;
       }
 
       if (mode !== 'live') throw httpError(503, '演示模式使用页面内的示例会话。');
-      if (url.pathname === '/api/threads') {
+      if (pathname === '/api/threads') {
         requireMethod(request, response, ['GET']);
         const cursor = url.searchParams.get('cursor') || undefined;
-        const { data: threads, nextCursor } = await adapter.listThreads({ cursor });
+        const archived = url.searchParams.get('archived');
+        if (cursor?.length > 4096) throw httpError(400, '会话分页参数无效。');
+        if (archived !== null && archived !== 'true' && archived !== 'false') {
+          throw httpError(400, '归档筛选参数无效。');
+        }
+        const { data: threads, nextCursor } = await adapter.listThreads({ cursor, archived: archived === 'true' });
         json(response, 200, { threads, nextCursor: nextCursor ?? null });
         return;
       }
 
-      const route = url.pathname.match(/^\/api\/threads\/([^/]+)(?:\/(fork))?$/);
+      const route = pathname.match(/^\/api\/threads\/([^/]+)(?:\/(fork|archive|unarchive))?$/);
       if (!route) throw httpError(404, '接口不存在。');
       const id = threadId(route[1]);
       const action = route[2];
       if (!action) {
         requireMethod(request, response, ['GET']);
-        json(response, 200, await adapter.readThread(id));
+        const view = url.searchParams.get('view');
+        if (view !== null && view !== 'map' && view !== 'search') throw httpError(400, '会话视图参数无效。');
+        const result = await adapter.readThread(id);
+        if (view === 'map') json(response, 200, projectThreadForMap(result));
+        else if (view === 'search') json(response, 200, projectThreadForSearch(result));
+        else json(response, 200, result);
         return;
       }
 
       requireMethod(request, response, ['POST']);
       authorizeApi(request, origin, true);
       const body = await readJson(request);
-      const turnId = requiredString(body.turnId, 128, '请选择要分支的轮次。');
-      json(response, 200, await adapter.forkThread(id, turnId));
+      if (action === 'fork') {
+        json(response, 200, await adapter.forkThread(id, identifier(body.turnId, '分支轮次 ID')));
+        return;
+      }
+      if (Object.keys(body).length) throw httpError(400, '归档请求不需要额外参数。');
+      if (action === 'archive') await adapter.archiveThread(id);
+      else await adapter.unarchiveThread(id);
+      json(response, 200, {});
     } catch (error) {
       const isKnown = Number.isInteger(error.statusCode) && error.statusCode >= 400 && error.statusCode <= 599;
       if (!isKnown) console.error(error);
@@ -183,11 +227,12 @@ async function main() {
     options: {
       demo: { type: 'boolean' },
       port: { type: 'string', default: String(DEFAULT_PORT) },
+      'base-path': { type: 'string', default: '/' },
       help: { type: 'boolean', short: 'h' },
     },
   });
   if (values.help) {
-    console.log('Usage: node server.mjs [--demo] [--port 4317]');
+    console.log('Usage: node server.mjs [--demo] [--port 4317] [--base-path /synapse]');
     return;
   }
   const port = Number(values.port);
@@ -202,7 +247,8 @@ async function main() {
     adapter = createCodexAdapter();
   }
 
-  const server = createSynapseServer({ mode, adapter });
+  const basePath = values['base-path'];
+  const server = createSynapseServer({ mode, adapter, basePath });
   try {
     server.listen(port, LOOPBACK);
     await once(server, 'listening');
@@ -211,7 +257,8 @@ async function main() {
     throw error;
   }
 
-  console.log(`Codex Synapse 已启动 http://${LOOPBACK}:${port}${mode === 'demo' ? '（演示模式）' : ''}`);
+  const entryPath = basePath.endsWith('/') ? basePath : basePath + '/';
+  console.log(`Codex Synapse 已启动 http://${LOOPBACK}:${port}${entryPath}${mode === 'demo' ? '（演示模式）' : ''}`);
   process.once('SIGINT', () => server.close());
   process.once('SIGTERM', () => server.close());
 }

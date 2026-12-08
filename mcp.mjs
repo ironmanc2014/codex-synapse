@@ -1,17 +1,21 @@
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { createCodexAdapter } from './codex.mjs';
+import { projectThreadForMap, projectThreadForSearch } from './thread-preview.mjs';
 
 const resourceUri = 'ui://codex-synapse/map';
 const mimeType = 'text/html;profile=mcp-app';
 const resource = { uri: resourceUri, name: '会话地图', mimeType };
-const serverInfo = { name: 'codex-synapse', title: '会话地图', version: '0.2.0' };
+const serverInfo = { name: 'codex-synapse', title: '会话地图', version: '0.8.0' };
 const extension = 'io.modelcontextprotocol/ui';
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const capabilities = { tools: {}, resources: {}, extensions: { [extension]: {} } };
 const adapter = createCodexAdapter();
 const objectSchema = { type: 'object', properties: {}, additionalProperties: false };
-const identifierSchema = { type: 'string', minLength: 1, maxLength: 128 };
+const identifierSchema = { type: 'string', pattern: '^[A-Za-z0-9_-]{1,128}$' };
+const threadSchema = {
+  ...objectSchema, properties: { threadId: identifierSchema }, required: ['threadId'],
+};
 
 const tools = [
   {
@@ -24,14 +28,17 @@ const tools = [
   },
   {
     name: 'synapse_list_threads', title: '列出会话', description: '获取本机 Codex 会话目录。',
-    inputSchema: { ...objectSchema, properties: { cursor: { type: 'string', maxLength: 4096 } } },
+    inputSchema: {
+      ...objectSchema,
+      properties: { cursor: { type: 'string', maxLength: 4096 }, archived: { type: 'boolean' } },
+    },
     annotations: { readOnlyHint: true, openWorldHint: false },
     _meta: { ui: { visibility: ['app'] } },
   },
   {
     name: 'synapse_read_thread', title: '读取回合', description: '按 ID 获取本机会话的历史回合。',
     inputSchema: {
-      ...objectSchema, properties: { threadId: identifierSchema }, required: ['threadId'],
+      ...threadSchema, properties: { ...threadSchema.properties, view: { type: 'string', enum: ['map', 'search'] } },
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
     _meta: { ui: { visibility: ['app'] } },
@@ -45,17 +52,32 @@ const tools = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     _meta: { ui: { visibility: ['app'] } },
   },
+  {
+    name: 'synapse_archive_thread', title: '归档会话', description: '归档本机 Codex 会话。',
+    inputSchema: threadSchema,
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'synapse_unarchive_thread', title: '恢复归档会话', description: '将本机 Codex 会话移出归档。',
+    inputSchema: threadSchema,
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    _meta: { ui: { visibility: ['app'] } },
+  },
 ];
 
 async function renderResource() {
-  const files = ['index.html', 'styles.css', 'graph.js', 'demo.js', 'mcp-transport.js', 'app.js'];
+  const files = [
+    'index.html', 'styles.css', 'graph.js', 'turn-search-index.js', 'turn-search.js', 'demo.js', 'rich-text.js', 'workspace-state.js',
+    'mcp-transport.js', 'preferences.js', 'follow-up.js', 'branch-compare.js', 'app.js',
+  ];
   const [html, styles, ...scripts] = await Promise.all(files.map(file => readFile(new URL(`./public/${file}`, import.meta.url), 'utf8')));
-  const styleTag = /<link rel="stylesheet" href="\/styles\.css">/;
-  const scriptTag = /<script type="module" src="\/app\.js"><\/script>/;
+  const styleTag = /<link rel="stylesheet" href="\.\/styles\.css">/;
+  const scriptTag = /<script type="module" src="\.\/app\.js"><\/script>/;
   if (!styleTag.test(html) || !scriptTag.test(html)) throw new Error('会话地图资源缺少样式或脚本入口。');
 
   // The MCP iframe loads one resource. The local web build uses these same modules separately.
-  const module = scripts.map(script => script.replace(/^import [^\r\n]+from '\.\/[^']+';\r?\n/gm, '')).join('\n');
+  const module = scripts.map(script => script.replace(/^import[ \t]+[^;]+?\s+from[ \t]+['"]\.\/[^'"]+['"];?[ \t]*\r?\n/gm, '')).join('\n');
   return html
     .replace('<html ', '<html data-synapse-host="mcp" ')
     .replace(styleTag, () => `<style>${styles.replace(/<\/style/gi, '<\\/style')}</style>`)
@@ -75,19 +97,34 @@ function identifier(value, name) {
 
 async function callTool({ name, arguments: args = {} }) {
   try {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('工具参数必须是对象。');
     switch (name) {
       case 'synapse_open':
         return { content: [] };
       case 'synapse_list_threads': {
-        const { cursor } = args;
-        if (cursor != null && (typeof cursor !== 'string' || cursor.length > 4096)) throw new Error('会话分页参数无效。');
-        const { data: threads, nextCursor } = await adapter.listThreads({ cursor });
+        const { cursor, archived } = args;
+        if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length > 4096)) throw new Error('会话分页参数无效。');
+        if (archived !== undefined && typeof archived !== 'boolean') throw new Error('归档筛选参数无效。');
+        const { data: threads, nextCursor } = await adapter.listThreads({ cursor, archived });
         return privateResult({ threads, nextCursor: nextCursor ?? null });
       }
-      case 'synapse_read_thread':
-        return privateResult(await adapter.readThread(identifier(args.threadId, '会话 ID')));
+      case 'synapse_read_thread': {
+        if (args.view !== undefined && args.view !== 'map' && args.view !== 'search') throw new Error('会话视图参数无效。');
+        const result = await adapter.readThread(identifier(args.threadId, '会话 ID'));
+        if (args.view === 'map') return privateResult(projectThreadForMap(result));
+        if (args.view === 'search') return privateResult(projectThreadForSearch(result));
+        return privateResult(result);
+      }
       case 'synapse_fork_thread':
         return privateResult(await adapter.forkThread(identifier(args.threadId, '会话 ID'), identifier(args.turnId, '回合 ID')));
+      case 'synapse_archive_thread':
+      case 'synapse_unarchive_thread': {
+        if (Object.keys(args).some(key => key !== 'threadId')) throw new Error('归档请求不需要额外参数。');
+        const threadId = identifier(args.threadId, '会话 ID');
+        if (name === 'synapse_archive_thread') await adapter.archiveThread(threadId);
+        else await adapter.unarchiveThread(threadId);
+        return privateResult({});
+      }
       default:
         throw new Error('未知的 Synapse 工具。');
     }

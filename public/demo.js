@@ -21,7 +21,10 @@ const index = turn('demo-index', '设计增量会话索引', [
 ], 'node --test test/index.test.js');
 
 const current = turn('demo-canvas', '把对话轮次投影到画布', [
+  '### 投影规则',
   '把每次用户提问及本轮回复投影为一张卡片，卡片标题取用户提问。工具过程放进详情面板，浏览画布时可以沿着连线回看方案的演进。',
+  '| 内容 | 画布表示 |\n| --- | --- |\n| 回合 | 独立卡片 |\n| 连续追问 | 实线 |\n| 派生会话 | 虚线 |',
+  '```js\nconst graph = projectGraph(threads);\nrenderMap(graph);\n```',
   '画布和会话使用独立的数据模型。节点位置记录在浏览器里，创建分支时交给运行器从所选回合复制上下文。',
 ], 'node --test test/projection.test.js');
 

@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#fcfdfb">
+  <meta name="color-scheme" content="light dark">
   <title>Codex Synapse</title>
-  <link rel="stylesheet" href="/styles.css">
-  <script type="module" src="/app.js"></script>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
 </head>
 <body>
   <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -23,16 +23,41 @@
     <symbol id="i-fit" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5m0 6v5h-5m-6 0H4v-5"/><rect x="9" y="9" width="6" height="6" rx="1"/></symbol>
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M6 12h12m-6-6v12"/></symbol>
+    <symbol id="i-circle-plus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h8m-4-4v8"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+    <symbol id="i-grip" viewBox="0 0 24 24"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="3"/></symbol>
+    <symbol id="i-cursor" viewBox="0 0 24 24"><path d="m5 4 14 8-6 1.2L11 19Z"/></symbol>
+    <symbol id="i-hand" viewBox="0 0 24 24"><path d="M8 11V6a1.4 1.4 0 0 1 2.8 0v4-6a1.4 1.4 0 0 1 2.8 0v6-5a1.4 1.4 0 0 1 2.8 0v6-3a1.4 1.4 0 0 1 2.8 0v6a6 6 0 0 1-6 6h-.8a5 5 0 0 1-3.8-1.8l-4-5a1.5 1.5 0 0 1 2.2-2l1.2 1.4Z"/></symbol>
+    <symbol id="i-details" viewBox="0 0 24 24"><path d="m4 11 8-7 8 7v8H4Zm6 8v-6h4v6"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><path d="M5 8h14v4H5zm2 4v7h10v-7m-7 3h4M8 8l2-3h4l2 3"/></symbol>
+    <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1Z"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="var(--panel)"/><circle cx="15" cy="17" r="2.5" fill="var(--panel)"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="m11 5-7 7 7 7M4 12h16"/></symbol>
   </svg>
 
   <header class="workspace-header">
-    <div class="brand">
-      <span class="brand__mark"><svg class="icon" aria-hidden="true"><use href="#i-map"/></svg></span>
-      <span class="brand__name">Codex Synapse</span>
+    <div class="workspace-header__navigation">
+      <button id="threads-button" class="button button--quiet button--icon mobile-control" type="button" aria-label="打开会话列表" aria-controls="sidebar" aria-expanded="false">
+        <svg class="icon" aria-hidden="true"><use href="#i-sidebar"/></svg>
+      </button>
+      <div class="brand">
+        <span class="brand__mark"><svg class="icon" aria-hidden="true"><use href="#i-map"/></svg></span>
+        <span class="brand__name">Codex Synapse</span>
+      </div>
+      <div class="canvas__tabs" role="tablist" aria-label="会话视图">
+        <button id="map-tab" class="canvas__tab" type="button" role="tab" aria-selected="true" aria-controls="canvas-viewport">地图</button>
+        <button id="details-tab" class="canvas__tab" type="button" role="tab" aria-selected="false" aria-controls="conversation-view" disabled>详情</button>
+      </div>
+    </div>
+    <div id="view-switch" class="view-switch" role="group" aria-label="切换对话和会话地图">
+      <button id="view-switch-grip" class="button button--quiet button--icon view-switch__grip" type="button" aria-label="移动切换器，双击复位" title="拖动切换器，双击复位">
+        <svg class="icon" aria-hidden="true"><use href="#i-grip"/></svg>
+      </button>
+      <button id="view-chat" class="button view-switch__option" type="button" aria-pressed="false">对话</button>
+      <button id="view-map" class="button view-switch__option" type="button" aria-pressed="true">会话地图</button>
     </div>
     <div class="workspace-header__actions">
       <span id="source-status" class="source-status" role="status">正在连接</span>
-      <button id="demo-button" class="button button--quiet" type="button" aria-pressed="false">示例地图</button>
       <button id="refresh-button" class="button button--quiet button--icon" type="button" aria-label="刷新会话" title="刷新会话">
         <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>
       </button>
@@ -42,6 +67,10 @@
   <main class="workspace">
     <aside id="sidebar" class="sidebar" aria-label="会话列表">
       <div class="sidebar__controls">
+        <button id="new-thread" class="button button--outline sidebar__new" type="button">
+          <svg class="icon" aria-hidden="true"><use href="#i-circle-plus"/></svg>新会话
+        </button>
+        <h2 class="sidebar__workspace-heading">工作区</h2>
         <label class="field field--workspace">
           <span class="sr-only">工作区</span>
           <svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>
@@ -60,60 +89,131 @@
       </div>
       <nav id="thread-list" class="thread-list" aria-label="查找会话" aria-live="polite"></nav>
       <button id="load-more" class="button button--quiet sidebar__more" type="button" hidden>加载更多</button>
+      <footer class="sidebar__footer">
+        <button id="archive-list" class="button button--quiet" type="button" aria-pressed="false">
+          <svg class="icon" aria-hidden="true"><use href="#i-archive"/></svg><span>已归档</span>
+        </button>
+        <button id="bookmark-open" class="button button--quiet" type="button" aria-haspopup="dialog" aria-controls="bookmark-dialog">
+          <svg class="icon" aria-hidden="true"><use href="#i-bookmark"/></svg><span>收藏</span>
+        </button>
+        <button id="settings-button" class="button button--quiet" type="button" aria-haspopup="dialog" aria-controls="settings-dialog">
+          <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span>
+        </button>
+      </footer>
     </aside>
 
     <section class="canvas" aria-label="会话地图">
-      <header class="canvas__header">
-        <button id="threads-button" class="button button--quiet button--icon mobile-control" type="button" aria-label="打开会话列表" aria-controls="sidebar" aria-expanded="false">
-          <svg class="icon" aria-hidden="true"><use href="#i-sidebar"/></svg>
-        </button>
-        <div class="canvas__heading">
-          <h1 id="canvas-title">会话地图</h1>
-          <p id="canvas-meta" class="canvas__meta"></p>
-        </div>
-      </header>
-      <div id="canvas-viewport" class="canvas__viewport" tabindex="0" aria-label="会话画布" aria-describedby="canvas-help">
+      <div class="sr-only">
+        <h1 id="canvas-title">会话地图</h1>
+        <p id="canvas-meta" class="canvas__meta"></p>
+      </div>
+      <div id="canvas-viewport" class="canvas__viewport" role="tabpanel" tabindex="0" aria-labelledby="map-tab" aria-describedby="canvas-help">
         <div id="canvas-world" class="canvas__world">
           <svg id="canvas-edges" class="canvas__edges" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"></svg>
           <div id="canvas-nodes" class="canvas__nodes"></div>
+          <div id="follow-up-placement" class="follow-up-placement" hidden></div>
         </div>
-        <div id="canvas-empty" class="canvas__empty" role="status"><span>正在读取会话</span></div>
+        <div id="canvas-empty" class="canvas__empty" role="status"><span id="canvas-empty-text">正在读取会话</span></div>
+      </div>
+      <div class="canvas__scope">
+        <div class="canvas__group" role="group" aria-label="显示范围">
+          <button id="scope-all" class="button button--quiet" type="button" aria-pressed="true">全工作区</button>
+          <button id="scope-focus" class="button button--quiet" type="button" aria-pressed="false">聚焦会话</button>
+        </div>
+        <button id="turn-search-open" class="button button--quiet turn-search-open" type="button" aria-label="搜索轮次" aria-haspopup="dialog" aria-controls="turn-search-dialog" title="搜索轮次（Ctrl + Shift + F）">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>搜索轮次</span>
+        </button>
+        <button id="map-more" class="button button--quiet button--icon canvas__more" type="button" aria-label="更多地图操作" aria-controls="map-menu" aria-expanded="false" title="更多地图操作">
+          <svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>
+        </button>
+        <div id="map-menu" class="canvas__menu" hidden>
+          <button id="reset-layout" class="button button--quiet" type="button">自动整理卡片</button>
+          <button id="demo-button" class="button button--quiet" type="button" aria-pressed="false">示例地图</button>
+          <button id="map-settings-button" class="button button--quiet" type="button" aria-haspopup="dialog" aria-controls="settings-dialog">设置</button>
+        </div>
+      </div>
+      <div id="compare-pick-banner" class="compare-pick-banner" hidden>
+        <p id="compare-pick-label" role="status">请选择另一轮进行对照</p>
+        <button id="compare-pick-cancel" class="button button--quiet" type="button">取消</button>
       </div>
       <footer class="canvas__footer">
-        <p id="canvas-help" class="canvas__help">拖动空白处平移 · Ctrl / ⌘ + 滚轮缩放</p>
-        <div class="canvas__tools" role="group" aria-label="画布缩放">
-          <button id="fit-button" class="button button--quiet button--icon" type="button" aria-label="适配画布" title="适配画布">
+        <p id="canvas-help" class="sr-only">拖动空白处平移。按 Ctrl 或 Command 并滚动可缩放。</p>
+        <div class="canvas__group canvas__tools" role="group" aria-label="画布工具">
+          <button id="select-tool" class="button button--quiet button--icon" type="button" aria-label="选择与阅读" aria-pressed="true" title="选择与阅读">
+            <svg class="icon" aria-hidden="true"><use href="#i-cursor"/></svg>
+          </button>
+          <button id="pan-tool" class="button button--quiet button--icon" type="button" aria-label="平移画布" aria-pressed="false" title="平移画布">
+            <svg class="icon" aria-hidden="true"><use href="#i-hand"/></svg>
+          </button>
+        </div>
+        <div class="canvas__group canvas__tools" role="group" aria-label="画布缩放">
+          <button id="center-selection" class="button button--quiet button--icon" type="button" aria-label="定位选中卡片" title="定位选中卡片">
             <svg class="icon" aria-hidden="true"><use href="#i-fit"/></svg>
+          </button>
+          <button id="fit-button" class="button button--quiet button--icon" type="button" aria-label="适配画布" title="适配画布">
+            <svg class="icon" aria-hidden="true"><use href="#i-map"/></svg>
           </button>
           <span class="canvas__tool-divider" aria-hidden="true"></span>
           <button id="zoom-out" class="button button--quiet button--icon" type="button" aria-label="缩小" title="缩小">
             <svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg>
           </button>
-          <output id="zoom-level" class="canvas__zoom">100%</output>
+          <button id="reset-zoom" class="button button--quiet canvas__zoom" type="button" aria-label="恢复 100% 缩放" title="恢复 100% 缩放">
+            <span id="zoom-level">100%</span>
+          </button>
           <button id="zoom-in" class="button button--quiet button--icon" type="button" aria-label="放大" title="放大">
             <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
           </button>
         </div>
       </footer>
+      <section id="conversation-view" class="conversation-view" role="tabpanel" aria-labelledby="details-tab" hidden>
+        <header class="conversation-view__header">
+          <div>
+            <p id="conversation-meta" class="conversation-view__meta"></p>
+            <h2 id="conversation-title">会话详情</h2>
+          </div>
+          <button id="conversation-back" class="button button--outline" type="button">
+            <svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>返回地图
+          </button>
+        </header>
+        <div id="conversation-body" class="conversation-view__body" tabindex="0" aria-label="完整会话"></div>
+      </section>
     </section>
 
-    <aside id="detail-panel" class="detail-panel" aria-labelledby="detail-title">
+    <aside id="detail-panel" class="detail-panel" aria-labelledby="detail-title" hidden>
       <header class="detail-panel__header">
         <div class="detail-panel__heading">
           <p class="detail-panel__eyebrow">轮次详情</p>
-          <h2 id="detail-title">选择一张卡片</h2>
+          <h2 id="detail-title" tabindex="-1">选择一张卡片</h2>
           <p id="detail-meta" class="detail-panel__meta"></p>
         </div>
-        <button id="detail-close" class="button button--quiet button--icon" type="button" aria-label="关闭轮次详情" title="关闭轮次详情">
-          <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
-        </button>
+        <div class="detail-panel__header-actions">
+          <button id="bookmark-toggle" class="button button--quiet button--icon detail-bookmark" type="button" aria-label="收藏轮次" aria-pressed="false" title="收藏轮次" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-bookmark"/></svg><span class="sr-only">收藏轮次</span>
+          </button>
+          <button id="detail-close" class="button button--quiet button--icon" type="button" aria-label="关闭轮次详情" title="关闭轮次详情">
+            <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+          </button>
+        </div>
       </header>
+      <div id="detail-reading-nav" class="detail-reading-nav" role="group" aria-label="沿分支阅读">
+        <button id="reading-prev" class="button button--outline" type="button" aria-controls="detail-body" disabled>上一轮</button>
+        <button id="reading-next" class="button button--outline" type="button" aria-controls="detail-body" disabled>下一轮</button>
+        <label id="reading-branch-choice" class="detail-reading-nav__choice" hidden>
+          <span class="sr-only">选择后续分支</span>
+          <select id="reading-branch" aria-controls="detail-body"></select>
+        </label>
+        <button id="reading-origin" class="button button--quiet" type="button" aria-controls="detail-body" hidden>返回起点</button>
+      </div>
       <div id="detail-body" class="detail-body" aria-live="polite"></div>
       <footer class="detail-panel__actions">
-        <button id="fork-button" class="button button--primary" type="button" hidden>
-          <svg class="icon" aria-hidden="true"><use href="#i-branch"/></svg><span>从这里分支</span>
+        <button id="return-search" class="button button--outline" type="button" aria-haspopup="dialog" aria-controls="turn-search-dialog" hidden>返回搜索结果</button>
+        <button id="return-search-map" class="button button--quiet" type="button" hidden>回到搜索前</button>
+        <button id="compare-branches" class="button button--quiet" type="button" aria-haspopup="dialog" hidden>分支对照</button>
+        <button id="compare-pick" class="button button--quiet" type="button" hidden>选作对照</button>
+        <button id="fork-button" class="button button--outline" type="button" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-branch"/></svg><span>创建分支</span>
         </button>
-        <a id="open-button" class="button button--outline" hidden>
+        <a id="open-button" class="button button--primary" hidden>
           <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg><span>在 Codex 中打开</span>
         </a>
         <button id="collapse-button" class="button button--quiet" type="button" hidden>
@@ -122,6 +222,187 @@
       </footer>
     </aside>
   </main>
+  <dialog id="bookmark-dialog" class="bookmark-dialog" aria-labelledby="bookmark-heading">
+    <header class="bookmark-dialog__header">
+      <h2 id="bookmark-heading">收藏轮次</h2>
+      <button id="bookmark-close" class="button button--quiet button--icon" type="button" aria-label="关闭收藏" title="关闭收藏" autofocus>
+        <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <p id="bookmark-empty" class="bookmark-empty">当前工作区还没有收藏的轮次。</p>
+    <ul id="bookmark-list" class="bookmark-list" role="list" aria-label="已收藏的轮次"></ul>
+  </dialog>
+  <dialog id="turn-search-dialog" class="turn-search-dialog" aria-labelledby="turn-search-heading">
+    <header class="turn-search-dialog__header">
+      <h2 id="turn-search-heading">搜索轮次</h2>
+      <button id="turn-search-close" class="button button--quiet button--icon" type="button" aria-label="关闭轮次搜索" title="关闭轮次搜索">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <div class="turn-search-fields" role="search" aria-label="查找轮次">
+      <label class="field">
+        <span class="sr-only">搜索提问或回复</span>
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="turn-search-input" type="search" placeholder="搜索提问或回复" autocomplete="off" aria-controls="turn-search-results" autofocus>
+      </label>
+      <label class="field">
+        <span class="sr-only">搜索范围</span>
+        <select id="turn-search-scope">
+          <option value="workspace">全工作区</option>
+          <option value="thread">当前会话</option>
+        </select>
+        <svg class="icon field__end" aria-hidden="true"><use href="#i-chevron"/></svg>
+      </label>
+    </div>
+    <div class="turn-search-feedback">
+      <p id="turn-search-status" role="status"></p>
+      <button id="turn-search-retry" class="button button--outline" type="button" hidden>重试</button>
+    </div>
+    <ol id="turn-search-results" class="turn-search-results" role="list" aria-label="轮次搜索结果"></ol>
+  </dialog>
+  <dialog id="compare-dialog" class="compare-dialog" aria-labelledby="compare-heading">
+    <header class="compare-dialog__header">
+      <h2 id="compare-heading">分支对照</h2>
+      <button id="compare-close" class="button button--quiet button--icon" type="button" aria-label="关闭分支对照" title="关闭分支对照" autofocus>
+        <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <details class="compare-anchor">
+      <summary id="compare-anchor-title">共同起点</summary>
+      <div id="compare-anchor" class="detail-body compare-anchor__body" tabindex="0"></div>
+    </details>
+    <div class="compare-nav" role="group" aria-label="分支翻页">
+      <button id="compare-prev" class="button button--outline" type="button" aria-controls="compare-left-body compare-right-body" disabled>上一轮</button>
+      <p id="compare-step" role="status"></p>
+      <button id="compare-next" class="button button--outline" type="button" aria-controls="compare-left-body compare-right-body" disabled>下一轮</button>
+      <div class="compare-nav__positions">
+        <button id="compare-start" class="button button--outline" type="button" hidden>从头对照</button>
+        <button id="compare-endpoints" class="button button--outline" type="button" hidden>所选轮次</button>
+      </div>
+    </div>
+    <div class="compare-columns">
+      <section class="compare-column" aria-labelledby="compare-left-label">
+        <div class="compare-column__heading">
+          <label id="compare-left-label" class="sr-only" for="compare-left">分支一</label>
+          <select id="compare-left" aria-controls="compare-left-body"></select>
+          <p id="compare-left-meta" class="compare-column__meta"></p>
+        </div>
+        <div id="compare-left-body" class="detail-body compare-column__body" role="region" tabindex="0" aria-label="分支一的轮次内容"></div>
+        <div class="compare-column__actions">
+          <button id="compare-left-quote" class="button button--quiet" type="button" aria-controls="compare-quote-form" disabled>引用到会话</button>
+        </div>
+      </section>
+      <section class="compare-column" aria-labelledby="compare-right-label">
+        <div class="compare-column__heading">
+          <label id="compare-right-label" class="sr-only" for="compare-right">分支二</label>
+          <select id="compare-right" aria-controls="compare-right-body"></select>
+          <p id="compare-right-meta" class="compare-column__meta"></p>
+        </div>
+        <div id="compare-right-body" class="detail-body compare-column__body" role="region" tabindex="0" aria-label="分支二的轮次内容"></div>
+        <div class="compare-column__actions">
+          <button id="compare-right-quote" class="button button--quiet" type="button" aria-controls="compare-quote-form" disabled>引用到会话</button>
+        </div>
+      </section>
+    </div>
+    <form id="compare-quote-form" class="compare-quote" hidden>
+      <blockquote id="compare-quote-preview" class="follow-up-quote compare-quote__preview" tabindex="0" aria-label="引用内容"></blockquote>
+      <label class="settings-field" for="compare-quote-target">
+        目标会话
+        <select id="compare-quote-target" required></select>
+      </label>
+      <label class="settings-field" for="compare-quote-draft">
+        追问（可选）
+        <textarea id="compare-quote-draft" rows="2" maxlength="20000"></textarea>
+      </label>
+      <textarea id="compare-quote-copy" class="compare-quote__copy" aria-label="完整草稿" rows="3" readonly hidden></textarea>
+      <div class="compare-quote__actions">
+        <button id="compare-quote-cancel" class="button button--quiet" type="button">取消</button>
+        <button id="compare-quote-open" class="button button--outline" type="button" hidden>打开目标会话</button>
+        <button id="compare-quote-submit" class="button button--primary" type="submit">复制并打开会话</button>
+      </div>
+    </form>
+    <p id="compare-quote-status" class="compare-status" role="status"></p>
+  </dialog>
+  <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-heading">
+    <div class="settings-dialog__header">
+      <h2 id="settings-heading">设置</h2>
+      <button id="settings-close" class="button button--quiet button--icon" type="button" aria-label="关闭设置" title="关闭设置" autofocus>
+        <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+      </button>
+    </div>
+    <div class="settings-fields">
+      <label class="settings-field" for="settings-theme">
+        主题
+        <select id="settings-theme" name="theme">
+          <option value="follow">跟随 Codex</option>
+          <option value="light">浅色</option>
+          <option value="dark">深色</option>
+          <option value="mint">浅绿</option>
+          <option value="pink">浅粉</option>
+          <option value="blue">浅蓝</option>
+        </select>
+      </label>
+      <label class="settings-field" for="settings-reading-size">
+        阅读字号
+        <select id="settings-reading-size" name="readingSize">
+          <option value="normal">标准</option>
+          <option value="large">大</option>
+        </select>
+      </label>
+      <label class="settings-field" for="settings-wheel-mode">
+        滚轮操作
+        <select id="settings-wheel-mode" name="wheelMode">
+          <option value="pan">滚轮平移</option>
+          <option value="zoom">滚轮缩放</option>
+        </select>
+      </label>
+      <label class="settings-field" for="settings-wheel-speed">
+        缩放速度
+        <select id="settings-wheel-speed" name="wheelSpeed">
+          <option value="slow">慢</option>
+          <option value="normal">标准</option>
+          <option value="fast">快</option>
+        </select>
+      </label>
+      <label class="settings-field" for="settings-send-key">
+        追问提交快捷键
+        <select id="settings-send-key" name="sendKey">
+          <option value="modifier-enter">Ctrl / ⌘ + Enter</option>
+          <option value="enter">Enter</option>
+        </select>
+      </label>
+      <label class="settings-field settings-field--wide" for="settings-quick-prompts">
+        快捷追问词
+        <textarea id="settings-quick-prompts" name="quickPrompts" rows="4" maxlength="6000" aria-describedby="settings-quick-prompts-hint"></textarea>
+        <small id="settings-quick-prompts-hint">每行一条</small>
+      </label>
+    </div>
+    <div class="settings-dialog__footer">
+      <details class="settings-about">
+        <summary>关于</summary>
+        <p>Codex Synapse <span id="settings-version"></span></p>
+      </details>
+      <button id="settings-reset" class="button button--quiet" type="button">恢复默认设置</button>
+      <span class="sr-only" id="settings-status" role="status"></span>
+    </div>
+  </dialog>
+  <dialog id="archive-dialog" class="archive-dialog" aria-labelledby="archive-heading" aria-describedby="archive-target archive-message">
+    <h2 id="archive-heading">归档会话</h2>
+    <p id="archive-target"></p>
+    <p id="archive-message"></p>
+    <div class="archive-dialog__actions">
+      <button id="archive-cancel" class="button button--outline" type="button" autofocus>取消</button>
+      <button id="archive-confirm" class="button button--primary" type="button">归档</button>
+    </div>
+  </dialog>
+  <dialog id="welcome-dialog" class="archive-dialog" aria-labelledby="welcome-heading">
+    <h2 id="welcome-heading">欢迎使用会话地图</h2>
+    <p>按 <kbd>?</kbd> 查看画布快捷键。你也可以到 GitHub 查看项目或反馈问题。</p>
+    <form class="archive-dialog__actions" method="dialog">
+      <button id="welcome-project" value="project" class="button button--outline" type="submit">查看 GitHub</button>
+      <button value="continue" class="button button--primary" type="submit" autofocus>开始使用</button>
+    </form>
+  </dialog>
   <p id="toast" class="toast" role="status" hidden></p>
 </body>
 </html>

@@ -3,9 +3,11 @@ const PROTOCOL_VERSION = '2026-01-26';
 export function createMcpTransport(frame = window) {
   const parent = frame.parent;
   const pending = new Map();
+  const contextListeners = new Set();
   let nextId = 0;
   let connection;
   let hostOrigin;
+  let hostContext = {};
   let closed = false;
 
   function send(message) {
@@ -37,7 +39,13 @@ export function createMcpTransport(frame = window) {
     if (event.source !== parent || (hostOrigin && event.origin !== hostOrigin) || message?.jsonrpc !== '2.0') return;
 
     if (typeof message.method === 'string') {
-      if (!Object.hasOwn(message, 'id')) return;
+      if (!Object.hasOwn(message, 'id')) {
+        if (hostOrigin && message.method === 'ui/notifications/host-context-changed' && message.params) {
+          hostContext = {...hostContext, ...message.params};
+          for (const listener of contextListeners) listener(hostContext);
+        }
+        return;
+      }
       if (message.method === 'ping' || message.method === 'ui/resource-teardown') {
         send({id: message.id, result: {}});
         if (message.method === 'ui/resource-teardown') {
@@ -48,6 +56,7 @@ export function createMcpTransport(frame = window) {
             reject(new Error('Codex 桌面宿主已断开。'));
           }
           pending.clear();
+          contextListeners.clear();
         }
       } else {
         send({id: message.id, error: {code: -32601, message: 'Method not found'}});
@@ -72,12 +81,13 @@ export function createMcpTransport(frame = window) {
   function connect() {
     connection ??= request('ui/initialize', {
       protocolVersion: PROTOCOL_VERSION,
-      appInfo: {name: 'Codex Synapse', version: '0.2.0'},
+      appInfo: {name: 'Codex Synapse', version: '0.8.0'},
       appCapabilities: {availableDisplayModes: ['inline', 'fullscreen']},
     }, 12000).then(result => {
       if (result?.protocolVersion !== PROTOCOL_VERSION) throw new Error('当前宿主使用的 MCP Apps 协议版本不受支持。');
+      hostContext = result.hostContext ?? {};
       send({method: 'ui/notifications/initialized'});
-      const dimensions = result.hostContext?.containerDimensions ?? {};
+      const dimensions = hostContext.containerDimensions ?? {};
       const width = dimensions.width ?? Math.min(frame.innerWidth, dimensions.maxWidth ?? Infinity);
       const height = dimensions.height ?? Math.min(640, dimensions.maxHeight ?? Infinity);
       if (width > 0 && height > 0) send({method: 'ui/notifications/size-changed', params: {width, height}});
@@ -102,9 +112,19 @@ export function createMcpTransport(frame = window) {
   }
 
   return {
-    listThreads: cursor => callTool('synapse_list_threads', cursor ? {cursor} : {}),
-    readThread: threadId => callTool('synapse_read_thread', {threadId}),
+    listThreads: options => callTool('synapse_list_threads', typeof options === 'string' ? {cursor: options} : options ?? {}),
+    readThread: (threadId, {view} = {}) => callTool('synapse_read_thread', {threadId, view}),
     forkThread: (threadId, turnId) => callTool('synapse_fork_thread', {threadId, turnId}),
+    archiveThread: threadId => callTool('synapse_archive_thread', {threadId}),
+    unarchiveThread: threadId => callTool('synapse_unarchive_thread', {threadId}),
+    async getHostContext() {
+      await connect();
+      return hostContext;
+    },
+    onHostContextChanged(listener) {
+      contextListeners.add(listener);
+      return () => contextListeners.delete(listener);
+    },
     async openLink(url) {
       await connect();
       const result = await request('ui/open-link', {url}, 8000);

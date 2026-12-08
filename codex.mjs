@@ -177,6 +177,12 @@ export function createCodexAdapter({
       return request('thread/list', { cursor, cwd, searchTerm, archived, limit, sortKey: 'updated_at' });
     },
     readThread,
+    archiveThread(id) {
+      return request('thread/archive', { threadId: id });
+    },
+    unarchiveThread(id) {
+      return request('thread/unarchive', { threadId: id });
+    },
     async forkThread(id, turnId) {
       if (turnId !== undefined && turnId !== null) {
         if (typeof turnId !== 'string' || !turnId.trim()) {
